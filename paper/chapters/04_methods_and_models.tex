@@ -1,0 +1,72 @@
+﻿\section{Distillation Protocol and the GoDepth Architecture Family}
+\label{ch:method}
+
+Every GoDepth student is trained from random initialization against pseudo-labels from Depth Anything~V2 Small. The ImageNet-pretrained encoders and published networks that appear later serve only as comparison points.
+
+\begin{figure*}[!t]
+\centering
+\includegraphics[width=0.82\textwidth]{final-figures/fig02_architecture.pdf}
+\caption{The three GoDepthV2 variants. Box color shows the size of each stage's output: orange for the 128\(\times\)88 stages that cost the most time on the chip, teal for 64\(\times\)44, and blue for the 8\(\times\)6 bottleneck. GoDepthV2M moves the stem to stride 4 and replaces the 128\(\times\)88 decoder with a 16-channel lift, and GoDepthV2S removes 128\(\times\)88 maps entirely.}
+\label{fig:arch}
+\end{figure*}
+
+\subsection{Dataset Construction and Frozen Splits}
+\label{sec:datasplit}
+
+Training and validation photographs come from Megalith-10M~\cite{ollin2024megalith}. Before running public experiments, I froze a photographer-disjoint split (seed~\ProtocolSeed): both the \emph{curve holdout} (model selection and figures; 259 photographers) and the \emph{report holdout} (sealed until final evaluation; 265 photographers) hold \HoldoutCount{} images with at most \PhotographerCap{} per photographer and zero photographer overlap with each other or training. Training subsets form nested prefixes from 7{,}196 photographers (\TrainFour{} \(\subset\) \TrainSixteen{} \(\subset\) \TrainSixtyFour{}). Teacher depth maps are cached in float16 up to 768~px tall, and each training crop slices identical coordinates from the photo and cached map.
+
+\subsection{Architecture Evolution from GoDepthV1 to GoDepthV2}
+\label{sec:students}
+
+All students take a \(176 \times 256\) RGB window as input and output a relative depth map where larger values denote nearer surfaces; bilinear upsampling from the head grid back to \(176 \times 256\) is performed outside the exported integer graph, and batch normalization is folded into convolutions prior to export. Table~\ref{tab:family} and Figure~\ref{fig:arch} summarize the four architectures:
+
+\begin{itemize}
+\item \textbf{GoDepthV1} (170k params, 111M MACs): the compact baseline pairing a stride-32 bottleneck, dual dilated depthwise context branches, squeeze-and-excitation pooling, and a sigmoid \(128 \times 88\) head so every output pixel accesses full-window context.
+\item \textbf{GoDepthV2} (1.57M params, 437M MACs): keeps the exact same ESP-DL-compatible operator set (convolution, depthwise convolution, addition, concatenation, ReLU, average pooling, nearest resize, and sigmoid) while shifting capacity into inverted residual blocks (MBConv with linear pointwise projections) that widen sharply at strides 16 and 32. Context is aggregated via an average-pool pyramid on the \(8 \times 6\) bottleneck so flat inputs cannot infer row coordinates from zero-padded dilated kernels, and a feature-pyramid decoder restores a \(128 \times 88\) sigmoid head.
+\item \textbf{GoDepthV2S} (568k params, 89M MACs): tests how much latency can be saved by eliminating all \(128 \times 88\) feature maps. A stride-4 \(3 \times 3\) stem drops immediately to \(64 \times 44\) (leaving some input pixels unsampled), drops stages s1 and s5, and terminates in a \(64 \times 44\) sigmoid head.
+\item \textbf{GoDepthV2M} (1.20M params, 220M MACs): combines GoDepthV2's deep 256-channel bottleneck with a fast early stem. A zero-padding-free \(4 \times 4\) stride-4 stem reads every input pixel exactly once into a \(64 \times 44\) map, and a lightweight 16-channel nearest-neighbor lift with one depthwise refinement restores the \(128 \times 88\) head.
+\end{itemize}
+
+For research comparison in Section~\ref{ch:results}, I also evaluated two ImageNet-pretrained encoders paired with the spatial decoder~\cite{howard2019mobilenetv3,sandler2018mobilenetv2}: MobileNetV3-Small (882k params, 63M MACs, \(96 \times 8 \times 6\) bottleneck) and MobileNetV2 (597k params, 214M MACs; verified empirically to produce a \(128 \times 8 \times 6\) bottleneck on \(256 \times 176\) inputs).
+
+
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lrrl@{}}
+\toprule
+Model & Params & MACs & Head grid \\
+\midrule
+GoDepthV1 & 170k & 111M & \(128\times88\) \\
+GoDepthV2& 1.57M & 437M & \(128\times88\) \\
+GoDepthV2M & 1.20M & 220M & \(128\times88\) \\
+GoDepthV2S & 568k & 89M & \(64\times44\) \\
+\bottomrule
+\end{tabular}
+\caption{ESP-DL-compatible student architectures. Multiply-accumulates (MACs) are counted for one \(176 \times 256\) window.}
+\label{tab:family}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{final-figures/fig02_collapse_to_recovery.pdf}
+\caption{Progression across loss recipes, dataset scale, and architectures on the 1,000-photograph curve holdout (matching Table~\ref{tab:progression} exactly). Shaded horizontal bands separate the scale-invariant collapse regime (top), the anchored recovery experiments (middle), and the 64k-trained GoDepthV2 family (bottom). Removing variance division in the loss recovers strong horizontal jumps from 0.03\% to 23.9\% at 4k images and 54.5\% at 64k images. Widening the network to GoDepthV2 reaches 61.0\% retention and 0.867 Spearman correlation.}
+\label{fig:collapse}
+\end{figure*}
+
+\subsection{Why Scale-Invariant Loss Collapsed, and the Anchored Objective}
+\label{sec:loss}
+
+All experiments reported here scale the teacher depth over the full frame before cropping, disable vertical flips (which invert ground-sky geometry), and restrict random crops to at least 75\% of frame extent. The baseline scale-and-shift-invariant (SSI) objective with multi-scale gradients divides each prediction by its own spatial spread before computing error. This normalization lets a smooth, low-contrast vertical ramp incur little penalty even when foreground objects lose nearly all depth contrast, and GoDepthV1 converged to smooth scene layouts under SSI. The \emph{anchored loss} introduced for GoDepthV2 removes the division. It minimizes direct L1 error against the unit-scaled teacher map, plus \(0.75\) times a signed depth-jump loss and \(0.25\) times a multi-scale gradient loss. The signed jump term penalizes \(|(\hat d_a - \hat d_b) - (d_a - d_b)|\) over horizontal and vertical pixel pairs separated by 2, 4, and 8 pixels wherever the teacher jump satisfies \(|d_a - d_b| \ge 0.15\); an exact copy scores 0, and an attenuated or sign-reversed boundary pays the full difference.
+
+For the final 50-epoch family runs (GoDepthV2, V2M, and V2S), training adds an auxiliary online feature-distillation loss (weight 0.1) aligning intermediate student maps at strides 8 and 16 (s3 and s4) to frozen Depth Anything~V2 Small ViT-S/14 tokens via temporary projection heads that are discarded at export. Camera augmentation applies random scale within the crop range, horizontal flips, \(\pm 8^\circ\) rotation, color jitter, blur, and JPEG compression, with vertical flips kept disabled.
+
+\subsection{Evaluation Metrics and Diagnostic Probes}
+\label{sec:metrics}
+
+Image-wide teacher agreement is measured by MAE on the unit-scaled recipe target, near-band MAE (pixels with teacher depth \(d \ge 0.75\)), per-window Spearman rank correlation \(\rho\), count of sign reversals (\(\rho < 0\)), and boundary F1 (matching student and teacher edges within two pixels). Under full-frame scaling, a constant 0.5 depth map yields MAE 0.300, and resampling the teacher itself down to \(128 \times 88\) and back introduces an MAE of only 0.005, which confirms that the output grid is a minor source of global error.
+
+To measure whether local foreground boundaries survive distillation, I track \emph{half-contrast retention}: across horizontal pixel pairs four pixels apart where the teacher changes by at least \(0.15\), the indicator counts the fraction where the student reproduces at least half the teacher's signed jump in the correct direction (Appendix~\ref{sec:app-metrics}). The \emph{frozen strong-edge diagnostic} averages this indicator equally across 94 held-out photographs containing at least 32 qualifying pairs. The training log's curve-wide aggregate includes any photograph with at least one pair. I report the frozen diagnostic for all adoption comparisons.
+
+Finally, because outdoor photographs exhibit strong vertical depth correlation (sky above, ground below), I test for shortcut reliance using a \emph{row-bias probe}: a flat mid-gray blank image is passed through the network and correlated with row index, and vertically flipped reference photographs are inferred, flipped back, and correlated with upright predictions. Before the final 50-epoch run, I set predeclared release bars of blank-input correlation below \(0.35\) and flip-back agreement above \(+0.65\). Variability across photographers is estimated via a 1,000-draw clustered bootstrap over the 259 curve (or 265 report) photographers.

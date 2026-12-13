@@ -1,0 +1,119 @@
+{
+  "alignment": "per_image_ols_inverse_depth",
+  "datasets": {
+    "nyu": {"images": 654, "sensor": "structured_light"},
+    "ibims": {"images": 100, "sensor": "laser"},
+    "middlebury": {"images": 15, "sensor": "stereo"},
+    "kitti": {"images": 200, "sensor": "stereo_lidar"}
+  },
+  "center_window": [
+    {
+      "model": "Depth Anything V2 Small",
+      "precision": "FP32",
+      "params": 24800000,
+      "nyu": {"spearman": 0.957, "delta1": 0.974},
+      "ibims": {"spearman": 0.964, "delta1": 0.976},
+      "middlebury": {"spearman": 0.946, "delta1": 0.934},
+      "kitti": {"spearman": 0.994, "delta1": 0.975},
+      "mean_spearman": 0.965,
+      "mean_delta1": 0.965,
+      "full_frame_mean_spearman": 0.955
+    },
+    {
+      "model": "GoDepthV2",
+      "precision": "FP32",
+      "params": 1570865,
+      "nyu": {"spearman": 0.768, "delta1": 0.829},
+      "ibims": {"spearman": 0.658, "delta1": 0.852},
+      "middlebury": {"spearman": 0.768, "delta1": 0.713},
+      "kitti": {"spearman": 0.968, "delta1": 0.889},
+      "mean_spearman": 0.791,
+      "mean_delta1": 0.821,
+      "full_frame_mean_spearman": 0.742
+    },
+    {
+      "model": "GoDepthV2",
+      "precision": "INT8",
+      "params": 1570865,
+      "nyu": {"spearman": 0.706, "delta1": 0.767},
+      "ibims": {"spearman": 0.615, "delta1": 0.805},
+      "middlebury": {"spearman": 0.745, "delta1": 0.674},
+      "kitti": {"spearman": 0.950, "delta1": 0.863},
+      "mean_spearman": 0.754,
+      "mean_delta1": 0.777,
+      "full_frame_mean_spearman": 0.655
+    },
+    {
+      "model": "GoDepthV2M",
+      "precision": "FP32",
+      "params": 1195713,
+      "nyu": {"spearman": 0.745, "delta1": 0.816},
+      "ibims": {"spearman": 0.618, "delta1": 0.839},
+      "middlebury": {"spearman": 0.761, "delta1": 0.691},
+      "kitti": {"spearman": 0.973, "delta1": 0.893},
+      "mean_spearman": 0.774,
+      "mean_delta1": 0.810,
+      "full_frame_mean_spearman": 0.715
+    },
+    {
+      "model": "GoDepthV2M (4-Group Split)",
+      "precision": "INT8",
+      "params": 1195713,
+      "nyu": {"spearman": 0.707, "delta1": 0.782},
+      "ibims": {"spearman": 0.579, "delta1": 0.810},
+      "middlebury": {"spearman": 0.708, "delta1": 0.638},
+      "kitti": {"spearman": 0.957, "delta1": 0.838},
+      "mean_spearman": 0.738,
+      "mean_delta1": 0.767,
+      "full_frame_mean_spearman": 0.679
+    },
+    {
+      "model": "FastDepth",
+      "precision": "FP32",
+      "params": 1352231,
+      "nyu": {"spearman": 0.785, "delta1": 0.846},
+      "ibims": {"spearman": 0.636, "delta1": 0.844},
+      "middlebury": {"spearman": 0.575, "delta1": 0.586},
+      "kitti": {"spearman": 0.548, "delta1": 0.436},
+      "mean_spearman": 0.636,
+      "mean_delta1": 0.678,
+      "full_frame_mean_spearman": 0.681
+    },
+    {
+      "model": "PyD-Net",
+      "precision": "FP32",
+      "params": 1971624,
+      "nyu": {"spearman": 0.461, "delta1": 0.633},
+      "ibims": {"spearman": 0.295, "delta1": 0.659},
+      "middlebury": {"spearman": 0.445, "delta1": 0.452},
+      "kitti": {"spearman": 0.851, "delta1": 0.690},
+      "mean_spearman": 0.513,
+      "mean_delta1": 0.609,
+      "full_frame_mean_spearman": 0.487
+    },
+    {
+      "model": "uPyD-Net",
+      "precision": "FP32",
+      "params": 107625,
+      "nyu": {"spearman": 0.394, "delta1": 0.632},
+      "ibims": {"spearman": 0.264, "delta1": 0.659},
+      "middlebury": {"spearman": 0.404, "delta1": 0.454},
+      "kitti": {"spearman": 0.041, "delta1": 0.333},
+      "mean_spearman": 0.276,
+      "mean_delta1": 0.520,
+      "full_frame_mean_spearman": 0.260
+    },
+    {
+      "model": "Vertical Ramp",
+      "precision": "analytic",
+      "params": 0,
+      "nyu": {"spearman": 0.592, "delta1": 0.685},
+      "ibims": {"spearman": 0.348, "delta1": 0.674},
+      "middlebury": {"spearman": 0.562, "delta1": 0.514},
+      "kitti": {"spearman": 0.962, "delta1": 0.821},
+      "mean_spearman": 0.616,
+      "mean_delta1": 0.674,
+      "full_frame_mean_spearman": 0.552
+    }
+  ]
+}

@@ -1,0 +1,51 @@
+{
+  "manifest_sha256": "038c9a6b16eed162b7f5ea3a53ac300e5d6a9c1609695d1688a233b074c4210f",
+  "seed": 0,
+  "user_cap": 10,
+  "teacher": "depth-anything/Depth-Anything-V2-Small-hf",
+  "repo": "drawthingsai/megalith-10m",
+  "counts": {
+    "curve": 1000,
+    "report": 1000,
+    "train_64k": 64000,
+    "train_16k": 16000,
+    "train_4k": 4000
+  },
+  "photographers": {
+    "curve": 259,
+    "report": 265,
+    "train_64k": 7196
+  },
+  "max_per_photographer": {
+    "curve": 10,
+    "report": 10
+  },
+  "duplicate_train_skipped": 0,
+  "holdout_content_overlap": 0,
+  "parquet_sha256": {
+    "00000": "840907215ddb6066f020524b7627d251d47e9e687188477dfabf863114da50d6",
+    "00087": "8a3cbf9e1484d622b4fe4f195793fcdd97277f49b56daa9653f52005a13d59f7",
+    "00174": "017acdb4331718fee2c68159f8e8bc556b8f467090f59a1d2db6e3249c1ed2fd",
+    "00261": "05e00f53f9c2f78bdd8249a28a324467da42f0cf8346633b72b81f36c4042857",
+    "00348": "f52e1aaf044e231844cecd62855f04e6987e19d32c6bd780686fd20f378723e3",
+    "00435": "986761416b6bf70634e7e0e5e3c587b32453dd7c1c3c775ee871553892890e8d",
+    "00523": "8b9d9761fb9784ea5d012b7091e9fd358db56639c6fef4a099be7a569c3c8c12",
+    "00610": "542e0f48cecd3a79767e58e6bfcdbb1496f10b9be4b076917ad73dd85612bbf2",
+    "00697": "f4d3cc881cf32d269f27eea6d28783b26131ed4b66f1a0868dd508076e89c23a",
+    "00784": "935b350db9ec07105f602a6032d1eb49b8a028592f94198bb4d20e1071457c16",
+    "00871": "2f9a3ae8be545c0a06fd4e488f6ff3d1a81ae535b387793c4bf6cb924cc536ee"
+  },
+  "excluded_photographers_sha256": "fc6cafb0b5beb2b16f34e1fbd285e5537a54d3639f94fcfea5f115752c30c8c0",
+  "figure_keys": [
+    "00000/000009108",
+    "00087/000870214",
+    "00610/006106854",
+    "00000/000008224",
+    "00000/000005438",
+    "00784/007845424"
+  ],
+  "prefixes": {
+    "train_4k_of_16k": true,
+    "train_16k_of_64k": true
+  }
+}

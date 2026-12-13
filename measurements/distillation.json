@@ -1,0 +1,150 @@
+{
+  "split": "splits/public.json",
+  "teacher": "depth-anything/Depth-Anything-V2-Small-hf",
+  "curve_holdout_images": 1000,
+  "frozen_strong_edge_scenes": 94,
+  "progression": [
+    {
+      "model": "GoDepthV1",
+      "params": 170000,
+      "loss": "SSI",
+      "train_images": 4000,
+      "epoch": 30,
+      "mae": 0.187,
+      "near_mae": 0.360,
+      "spearman": 0.717,
+      "inversions": 29,
+      "frozen_half_contrast_pct": 0.03,
+      "boundary_f1": 0.546
+    },
+    {
+      "model": "GoDepthV1+Edge",
+      "params": 170000,
+      "loss": "SSI+edge",
+      "train_images": 4000,
+      "mae": 0.174,
+      "near_mae": 0.191,
+      "spearman": 0.716,
+      "inversions": 31,
+      "frozen_half_contrast_pct": 7.2,
+      "boundary_f1": 0.573
+    },
+    {
+      "model": "GoDepthV1+Anchor-4k",
+      "params": 170000,
+      "loss": "Anchored",
+      "train_images": 4000,
+      "mae": 0.160,
+      "near_mae": 0.247,
+      "spearman": 0.731,
+      "inversions": 22,
+      "frozen_half_contrast_pct": 23.9,
+      "boundary_f1": 0.625
+    },
+    {
+      "model": "GoDepthV1+Anchor-64k",
+      "params": 170000,
+      "loss": "Anchored",
+      "train_images": 64000,
+      "mae": 0.118,
+      "near_mae": 0.174,
+      "spearman": 0.825,
+      "inversions": 12,
+      "frozen_half_contrast_pct": 54.5,
+      "boundary_f1": 0.723
+    },
+    {
+      "model": "GoDepthV2-depth-only",
+      "params": 1570865,
+      "loss": "Anchored",
+      "train_images": 64000,
+      "epoch": 30,
+      "mae": 0.105,
+      "near_mae": 0.151,
+      "spearman": 0.859,
+      "inversions": 10,
+      "frozen_half_contrast_pct": 62.1,
+      "boundary_f1": 0.755
+    },
+    {
+      "model": "GoDepthV2",
+      "params": 1570865,
+      "loss": "Anchored+feat",
+      "train_images": 64000,
+      "epoch": 43,
+      "mae": 0.1035,
+      "near_mae": 0.151,
+      "spearman": 0.867,
+      "inversions": 9,
+      "frozen_half_contrast_pct": 61.0,
+      "boundary_f1": 0.756
+    },
+    {
+      "model": "GoDepthV2M",
+      "params": 1195713,
+      "loss": "Anchored+feat",
+      "train_images": 64000,
+      "epoch": 50,
+      "mae": 0.1091,
+      "near_mae": 0.161,
+      "spearman": 0.855,
+      "inversions": 5,
+      "frozen_half_contrast_pct": 55.6,
+      "boundary_f1": 0.736
+    },
+    {
+      "model": "GoDepthV2S",
+      "params": 568441,
+      "loss": "Anchored+feat",
+      "train_images": 64000,
+      "epoch": 50,
+      "mae": 0.1158,
+      "near_mae": 0.167,
+      "spearman": 0.831,
+      "inversions": 10,
+      "frozen_half_contrast_pct": 43.6,
+      "boundary_f1": 0.702
+    }
+  ],
+  "sealed_report_godepthv2_ep43": [
+    {
+      "split": "curve",
+      "photographers": 259,
+      "precision": "FP32",
+      "mae": 0.1035,
+      "near_mae": 0.151,
+      "spearman": 0.867,
+      "inversions": 9,
+      "ci95_mae": [0.099, 0.110]
+    },
+    {
+      "split": "curve",
+      "photographers": 259,
+      "precision": "INT8",
+      "mae": 0.1161,
+      "near_mae": 0.168,
+      "spearman": 0.841,
+      "inversions": 9
+    },
+    {
+      "split": "report",
+      "photographers": 265,
+      "precision": "FP32",
+      "mae": 0.1067,
+      "near_mae": 0.163,
+      "spearman": 0.855,
+      "inversions": 11,
+      "ci95_mae": [0.102, 0.115]
+    },
+    {
+      "split": "report",
+      "photographers": 265,
+      "precision": "INT8",
+      "mae": 0.1189,
+      "near_mae": 0.180,
+      "spearman": 0.830,
+      "inversions": 11,
+      "ci95_mae": [0.115, 0.129]
+    }
+  ]
+}

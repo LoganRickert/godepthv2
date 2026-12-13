@@ -1,0 +1,69 @@
+\section{On-Device Profiling and Depthwise Quantization Repair}
+\label{ch:board}
+
+Moving a distilled depth model from PyTorch onto an ESP32-S3-CAM introduces two hardware constraints that do not appear on desktop GPUs: memory-bandwidth bottlenecks on high-resolution feature maps and per-tensor 8-bit integer quantization across wide depthwise convolutions. This section profiles GoDepthV2 on silicon, measures the latency gains of GoDepthV2M and GoDepthV2S, and resolves a severe ESP-DL quantization failure in GoDepthV2M without retraining.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.94\textwidth]{final-figures/fig01_memory_budget.pdf}
+\caption{ESP32-S3-CAM buffer sizes on a logarithmic scale. Bars past the dashed line exceed the measured 8.00~MiB PSRAM heap. GoDepthV2's weights and activation arena fit inside it, with 1.22~MiB free.}
+\label{fig:memory}
+\end{figure*}
+
+\subsection{Stage-by-Stage ESP32-S3 Profiling and Latency Scaling}
+\label{sec:profiling}
+
+GoDepthV2 exports via \texttt{esp-ppq} (\texttt{ESP32\_S3\_INT8}, calibrated on 32 stratified training windows) to a 1.77~MB \texttt{.espdl} file that fits easily in the 4~MB firmware partition. On the ESP32-S3-CAM running ESP-DL, warm \texttt{model->run()} latency is 895~ms on one core (five-call median 894.6~ms) and 811~ms on two cores (Table~\ref{tab:board}), plus 52~ms for RGB quantization and 36~ms for the bilinear lift to \(176 \times 256\). Dual-core dispatch saves only 84~ms (9.4\%) because activations stream over the shared 80~MHz octal PSRAM bus.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{final-figures/fig07_esp32_stage_profile.pdf}
+\caption{Left: share of total ESP32-S3 single-core forward time versus share of multiply-accumulates across all 12 GoDepthV2 stages; shaded orange stages operate on \(128 \times 88\) feature maps and consume 36\% of wall time for only 18\% of arithmetic. Right: ESP32-S3 forward latency versus curve-holdout MAE. GoDepthV1 latency comes from the camera-pipeline timer. GoDepthV2S board timing (161~ms) comes from the 1-epoch scratch graph (MAE 0.164), and the dashed gold line marks the untimed epoch-50 GoDepthV2S MAE (0.116).}
+\label{fig:profile}
+\end{figure*}
+
+Figure~\ref{fig:profile}(a) shows why MAC count alone mispredicts ESP32-S3 runtime. Across GoDepthV2's 12 stages, the four operating at \(128 \times 88\) (\texttt{stem}, \texttt{s1}, \texttt{up1}, \texttt{head}) consume 326~ms (36\% of forward time) for just 77M MACs (18\% of arithmetic). The stem alone takes 98~ms (11.0\% of time) for 7.3M MACs (1.7\%), and \texttt{up1} takes 122~ms (13.6\%) for 10.0\% of MACs because PSRAM bandwidth dominates. Stages \texttt{s2}--\texttt{up3} run efficiently at 1.3--1.6~\(\mu\)s per million MACs.
+
+This profile motivated GoDepthV2M and GoDepthV2S. Moving the stem to stride 4 and replacing \texttt{up1} with a 16-channel lift in GoDepthV2M cuts single-core latency by 59\%, from 895~ms to 367~ms (for the accurate 4-group split graph below). Removing \(128 \times 88\) maps altogether in GoDepthV2S reaches 161~ms on one core and 149~ms on two cores (\(5.5\times\) faster than GoDepthV2). As Table~\ref{tab:board} notes, that 161~ms measurement used a one-epoch scratch export of the same GoDepthV2S graph (MAE 0.164, board parity 0.0010); the epoch-50 checkpoint (MAE 0.116) has not been re-exported and re-timed on chip. GoDepthV1's 514~ms latency comes from the camera-pipeline timer.
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}lrrrrrrl@{}}
+\toprule
+Exported graph & KB & MACs & 1c (ms) & 2c (ms) & MAE (FP / I8) & Parity & Status \\
+\midrule
+GoDepthV1 (170k, pipeline) & 215 & 111M & 514\(^\dagger\) & --- & 0.187 / --- & 0.004 & Superseded \\
+GoDepthV2 (ep.\ 43, int8) & 1,773 & 437M & 894.6 & 810.9 & 0.104 / 0.116 & 0.020\(^\S\) & Unlocked (row-bias) \\
+GoDepthV2M (shift-repair) & 1,393 & 220M & 357.7 & 328.7 & 0.109 / --- & 0.197\(^*\) & Broken depth maps \\
+GoDepthV2M (4-group split) & 1,264 & 220M & 366.8 & --- & 0.109 / 0.127 & \textbf{0.0001--0.0055} & Accurate vs.\ host INT8 \\
+GoDepthV2S (1-ep.\ graph)\(^\ddagger\) & 755 & 89M & 161.2 & 148.7 & 0.164 / --- & 0.0010 & Graph timing only \\
+\bottomrule
+\end{tabular}
+\caption{ESP32-S3-CAM on-device latency (\texttt{model->run()}), binary size, curve-holdout MAE (float32 / host INT8), and board-versus-host parity (MAE). \(^\dagger\)GoDepthV1 used the camera-pipeline timer. \(^\S\)GoDepthV2 board parity against a 32-crop PPQ simulator on QVGA (cosine 0.998). \(^*\)Shift-Repair street board-versus-float MAE (dancers 0.274, dark opening 0.258). \(^\ddagger\)GoDepthV2S timing used a 1-epoch scratch graph; epoch-50 GoDepthV2S (FP32 MAE 0.116) is untimed on chip.}
+\label{tab:board}
+\end{table*}
+
+\subsection{Per-Tensor Depthwise Collapse in GoDepthV2M and 4-Group Repair}
+\label{sec:dwsplit}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.80\textwidth]{final-figures/fig08_v2m_dwsplit_parity.png}
+\caption{GoDepthV2M quantization parity across three held-out scenes (\emph{Street}, \emph{Dancers}, and \emph{Dark opening}) on the \(176 \times 256\) window on a fixed \([0,1]\) Inferno scale so brightness shifts remain visible. Coarsening one output exponent (\emph{Shift-Repair}) runs on the ESP32-S3 but severely distorts depth (0.197--0.274 MAE vs.\ float). Splitting the 768-channel \texttt{s5b} depthwise layer into four magnitude-grouped branches (\emph{4-Group Split}) restores chip-to-host INT8 parity to \(<0.0001\) MAE on these scenes without retraining; on \emph{Dark opening}, the chip faithfully copies an error already present in the host INT8 map.}
+\label{fig:dwsplit}
+\end{figure*}
+
+Quantizing GoDepthV2 to \texttt{ESP32\_S3\_INT8} preserved accuracy cleanly: on the 1,000-photo curve holdout, post-training INT8 adds \(+0.0126\) MAE over float32 (0.1161, near-band 0.168, Spearman 0.841, 61.0\% frozen half-contrast), and on chip, outputs match a 32-crop PPQ simulator within 0.020 MAE (cosine 0.998). Quantizing epoch-50 GoDepthV2M, however, exposed an acute per-tensor hardware failure.
+
+Under ESP32-S3's per-tensor quantization, every convolution shares a single scale across all output channels. After batch normalization folds into GoDepthV2M's 768-channel bottleneck depthwise layer (\texttt{s5b}), the largest filter weight is \(179\times\) the median. Assigning one shared INT8 scale yields a negative shift exponent (\texttt{output\_exponent - input0\_exponent - input1\_exponent < 0}), which ESP-DL rejects because the hardware kernel supports only right shifts. Coarsening that output exponent from \(-4\) to \(-2\) (\emph{Shift-Repair}) ran in 358~ms (329~ms dual-core) but corrupted depth maps on chip (Figure~\ref{fig:dwsplit}): street MAE against float32 jumped to 0.197, dancers to 0.274, and dark opening to 0.258 (Spearman \(-0.65\)).
+
+Because the collapse comes solely from forcing disparate channel magnitudes onto one scale, it can be fixed at export time without retraining or altering float32 weights. Partitioning the 768 folded depthwise filters so channels within a \(4\times\) magnitude band share a convolution splits \texttt{s5b} into four branches (widths 454, 304, 8, and 2), each with its matching \(1\times 1\) expand and \(3\times 3\) depthwise weights followed by a gather back to original order (with the 2-channel expand exponent raised from \(-27\) to \(-17\) so every rescale shifts right). On CPU this \emph{4-Group Split} graph matches unsplit float32 bit for bit; on the ESP32-S3 it emulates per-channel quantization across four scale bands.
+
+Figure~\ref{fig:dwsplit} shows the resulting parity. Across all seven reference windows, the 1.26~MB \emph{4-Group Split} file runs in 367~ms warm (369~ms cold, only 9~ms slower than the broken graph) and matches the host PPQ INT8 output within \(<0.006\) MAE (0.00007--0.00008 on street, dancers, and dark opening; 0.0001--0.0055 across the remaining four scenes). Against float32, six of seven scenes keep Spearman 0.871--0.991 (MAE 0.015--0.076). Evaluating the repaired INT8 graph across the full 1,000-photo curve holdout cleanly separates chip parity from host-side PTQ loss: curve MAE increases by \(+0.0181\) over float32 to 0.1272 (near-band 0.251, Spearman 0.825, 8 reversals, 51.2\% frozen half-contrast), a slightly wider PTQ gap than GoDepthV2's \(+0.0126\) that aligns with the host INT8 failure on \emph{Dark opening} (MAE 0.305 vs.\ float32, copied faithfully on chip to 0.00007 MAE). Even with that host PTQ gap, deployed 4-group-split GoDepthV2M still averages 0.738 across the four sensor benchmarks (Table~\ref{tab:sensor}) and renders extreme views at 21.70~dB PSNR (Table~\ref{tab:parallax}).
+
+\subsection{End-to-End Demonstration}
+\label{sec:demo}
+
+As an end-to-end check, the board captures a UXGA (\(1600 \times 1200\)) photograph, decodes and crops it, and estimates depth with GoDepthV2. Decoding took 2.36~s and inference took 0.99~s. Figure~\ref{fig:memory} shows where that working set sits in the 8~MB PSRAM heap.

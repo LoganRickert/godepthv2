@@ -1,0 +1,44 @@
+cff-version: 1.2.0
+message: If you use GoDepthV2, please cite both the software and the paper.
+title: GoDepthV2
+type: software
+authors:
+  - family-names: Rickert
+    given-names: Logan
+    email: logan@loganrickert.com
+version: 2.0.0
+date-released: "2026-12-13"
+license: Apache-2.0
+repository-code: https://github.com/LoganRickert/godepthv2
+url: https://github.com/LoganRickert/godepthv2
+abstract: >-
+  Monocular depth estimation predicts the relative distance of objects within a
+  scene. Deploying depth estimation models on resource-constrained
+  microcontrollers presents a challenge, as smaller neural networks often
+  struggle to preserve depth differences between foreground objects and their
+  surroundings. This paper introduces GoDepthV2, a lightweight neural network
+  trained through knowledge distillation from Depth Anything V2 Small. A
+  modified training objective emphasizes the magnitude and direction of depth
+  changes at object boundaries, improving foreground separation without
+  substantially increasing computational requirements. Running on an ESP32-S3
+  with 8 MB of PSRAM, GoDepthV2 produces a depth map in under one second and
+  retains a median of 80.7% of the teacher model's foreground-to-background
+  parallax separation. Evaluation across four public depth benchmarks shows
+  that GoDepthV2 achieves higher average rank correlation than three existing
+  lightweight depth networks.
+keywords:
+  - monocular depth estimation
+  - knowledge distillation
+  - ESP32-S3
+  - Depth Anything V2
+  - microcontroller
+preferred-citation:
+  type: generic
+  title: "GoDepthV2: Boundary-Preserving Monocular Depth Distillation on a Microcontroller"
+  authors:
+    - family-names: Rickert
+      given-names: Logan
+      email: logan@loganrickert.com
+  year: 2026
+  month: 12
+  url: https://github.com/LoganRickert/godepthv2/raw/main/GoDepthV2%20-%20Boundary-Preserving%20Monocular%20Depth%20Distillation%20on%20a%20Microcontroller.pdf

@@ -1,0 +1,29 @@
+\section{Background and Related Work}
+\label{ch:foundations}
+
+\subsection{Relative Depth and View Synthesis}
+\label{sec:depthmap}
+
+A single uncalibrated photograph leaves absolute metric distance undetermined, so monocular depth estimators predict the relative order of surfaces within a frame. In this paper, larger values correspond to closer surfaces, matching Depth Anything~V2~\cite{yang2024depthanythingv2}. Prior monocular methods adopt scale-invariant~\cite{eigen2014depth} or scale-and-shift-invariant~\cite{ranftl2022midas} objectives specifically because training scenes lack a common scale and zero point.
+
+To measure how depth errors affect a downstream task, I render synthetic views from a photograph and its depth map, following depth-image-based rendering practice~\cite{fehn2004dibr,shih2020photography}. The renderer converts relative depth into horizontal pixel disparity by subtracting a focal depth (the median over the upper-middle region of the window) and scaling the result. For a virtual camera at horizontal position \(\beta \in [-1,1]\), a closer surface with disparity \(d(x,y)\) shifts leftward as the camera moves right:
+\[
+x_{\mathrm{dest}} = x_{\mathrm{src}} - d(x,y)\,\beta .
+\]
+Disoccluded gaps are filled by copying the farther of the two adjacent valid pixels along the row. A flat depth map yields identical views, and an inverted depth map reverses front-to-back motion.
+
+Extreme views at \(\beta = \pm 1\) shift foreground pixels by roughly 40 pixels. To supply source pixels near the edges during these shifts, the student reads a \(176 \times 256\) window (width \(\times\) height) whose central \(140 \times 256\) band is the rendered tile, with 18 margin columns on each side.
+
+\subsection{Microcontroller Hardware}
+\label{sec:boards}
+
+All on-device measurements use an ESP32-S3-CAM (silicon revision v0.2) with dual Xtensa LX7 cores at 240~MHz, 16~MB of flash, and 8~MB of octal PSRAM clocked at 80~MHz~\cite{espressif2025s3}. Its OV5640 sensor outputs JPEGs from QVGA (\(320 \times 240\)) to QSXGA (\(2560 \times 1920\)), which the firmware decodes and crops to the center window the depth network reads.
+
+ESP-DL quantizes each convolution with a single per-tensor scale on this chip.
+
+\subsection{Distilled and Lightweight Depth Models}
+\label{sec:prior-nets}
+
+Depth Anything~V2 Small (24.8M parameters)~\cite{yang2024depthanythingv2} provides strong relative depth maps and serves as the teacher. Recent distillation methods such as Distill Any Depth~\cite{he2025distillanydepth} and Delta~\cite{delta2025} also distill Depth Anything~V2 into multi-million-parameter mobile models. Nadalini et al.~\cite{nadalini2025odl} take a different route on embedded hardware, pairing a GAP9 processor with an OV5647 camera and an \(8 \times 8\) time-of-flight sensor to estimate metric depth with active sensing.
+
+Earlier lightweight depth networks span a wide compute range. FastDepth~\cite{wofk2019fastdepth} prunes an ImageNet-pretrained MobileNet encoder with a depthwise decoder (1.35M parameters, 321M MACs at \(224 \times 224\)) for Jetson-class GPUs; PyD-Net~\cite{poggi2018pydnet} uses a pyramidal encoder-decoder (1.97M parameters, 4.93B MACs at \(512 \times 256\)) timed on a Raspberry Pi~3; and \(\mu\)PyD-Net~\cite{peluso2022upyd} shrinks the graph to 107k parameters and a \(48 \times 48\) output, reported at 651~ms on an STM32F7~\cite{nadalini2025odl}. An ESP-DL quantization of \(\mu\)PyD-Net also exists~\cite{garagehq2026upyd}. Other compact networks include LNCA~\cite{nunn2026lnca} (benchmarked on mobile CPUs) and eNCApsulateD~\cite{krumb2025encapsulate}, which runs monocular depth on endoscopic crops on an ESP32-S3 in about 3~s. As of 11 December 2026, Espressif's public ESP-DL model zoo~\cite{espdlzoo2026} listed no monocular depth model. Section~\ref{ch:sensor} evaluates FastDepth, PyD-Net, and \(\mu\)PyD-Net directly on the same crops and valid pixels as GoDepthV2 while keeping published timings tied to their original hardware.

@@ -1,0 +1,26 @@
+﻿\section{Metric Definitions and Code}
+\label{app:details}
+
+\subsection{Metric Definitions}
+\label{sec:app-metrics}
+
+Let \(d\) denote the unit-scaled teacher depth map on the \(176 \times 256\) window and \(\hat d\) the bilinearly upsampled student prediction.
+
+\begin{itemize}
+\item \textbf{Half-contrast retention (strong horizontal jumps):} Across pixel pairs \((x,y)\) and \((x+4,y)\) where \(|d(x+4,y) - d(x,y)| \ge 0.15\), a pair passes if
+\[
+\operatorname{sign}\!\big(\hat d(x+4,y) - \hat d(x,y)\big) = \operatorname{sign}\!\big(d(x+4,y) - d(x,y)\big)
+\]
+and \(|\hat d(x+4,y) - \hat d(x,y)| \ge 0.5\,|d(x+4,y) - d(x,y)|\). The \emph{frozen strong-edge diagnostic} averages the pass rate equally over the 94 held-out photographs containing at least 32 qualifying pairs; the training log's curve-wide aggregate averages over all images with at least one pair.
+\item \textbf{Anchored loss:}
+\[
+\mathcal{L}_{\mathrm{anc}} = \mathcal{L}_{1}(\hat d, d) + 0.75\,\mathcal{L}_{\mathrm{jump}}(\hat d, d) + 0.25\,\mathcal{L}_{\mathrm{grad}}(\hat d, d),
+\]
+where \(\mathcal{L}_{\mathrm{jump}}\) averages \(|(\hat d_a - \hat d_b) - (d_a - d_b)|\) over horizontal and vertical pairs at strides \(\{2, 4, 8\}\) satisfying \(|d_a - d_b| \ge 0.15\). The 64k 50-epoch runs add \(0.1\,\mathcal{L}_{\mathrm{feat}}\) aligning \texttt{s3} and \texttt{s4} features to frozen Depth Anything~V2 Small ViT-S/14 tokens.
+\item \textbf{Sensor alignment:} On each sensor frame with valid metric depth \(z > 0\), predictions \(\hat d\) are aligned to \(y = 1/z\) via closed-form ordinary least squares \(a\hat d + b \approx y\) over valid pixels; \(\hat z = 1/\max(a\hat d + b, \epsilon)\) is then scored by \(\mathrm{AbsRel} = \mathrm{mean}(|\hat z - z|/z)\) and \(\delta_1 = \mathrm{mean}\!\big(\max(\hat z/z, z/\hat z) < 1.25\big)\).
+\end{itemize}
+
+\subsection{Code and Releases}
+\label{sec:app-prov}
+
+Training code, exported weights, and the logs behind the numbers in this paper are available at \url{https://github.com/LoganRickert/godepthv2}.

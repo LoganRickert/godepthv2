@@ -1,0 +1,44 @@
+[project]
+name = "godepthv2"
+version = "2.0.0"
+description = "GoDepthV2: Boundary-Preserving Monocular Depth Distillation on a Microcontroller."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+authors = [{ name = "Logan Rickert" }]
+urls = { Repository = "https://github.com/LoganRickert/godepthv2" }
+dependencies = [
+    "numpy>=1.24",
+    "opencv-python>=4.8",
+    "pillow>=10.0",
+    "torch>=2.1",
+]
+
+[project.optional-dependencies]
+train = [
+    "transformers>=4.40",
+]
+export = [
+    "onnx>=1.16",
+]
+eval = [
+    "h5py>=3.10",
+    "scipy>=1.11",
+]
+weave = [
+    "numba>=0.59",
+    "cython>=3.0",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

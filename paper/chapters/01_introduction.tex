@@ -1,0 +1,34 @@
+\section{Introduction}
+\label{ch:introduction}
+
+Monocular depth estimation uses a single photograph to estimate the distance between the camera and objects within a scene. Running it on a low-cost microcontroller brings depth to devices with no GPU, but the network has to be tiny. Networks that small readily learn the broad layout of a scene, with the ground below and the sky above. Keeping the sharp changes in depth along object outlines is harder (Figure~\ref{fig:teaser}).
+
+Those outlines matter whenever depth is used to synthesize new viewpoints, for example in glasses-free 3D displays. In depth-image-based rendering, a surface predicted to be closer to the camera shifts farther across views than the surface behind it, so the depth change across a person's outline sets how far that person appears to stand in front of a wall.
+
+Image-wide mean absolute error (MAE) and rank correlation weight every pixel equally. A foreground person occupying a few percent of the frame contributes little to these averages next to the sky, ground, and background architecture. A student trained under a scale-and-shift-invariant loss can reach a respectable global rank correlation by reproducing the coarse vertical layout of a scene while smoothing the local depth boundaries. This paper therefore measures boundary retention directly.
+
+I distill Depth Anything~V2 Small, a 24.8M-parameter teacher, into GoDepthV2, a student with 1.57M parameters that is about sixteen times smaller and runs on an ESP32 microcontroller. An anchored loss that penalizes errors in the depth jump across each outline lets the student keep the boundary contrast that the scale-and-shift-invariant loss smooths away.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{final-figures/fig00_teaser.png}
+\caption{Depth maps for one held-out street scene (brighter is nearer). The teacher, Depth Anything~V2 Small, separates the crowd, the signpost, and the building from the street. GoDepthV2 recovers these foreground outlines with 1.57M parameters, a small fraction of the teacher's 24.8M.}
+\label{fig:teaser}
+\end{figure}
+
+The camera board is an ESP32-S3-CAM with two 240~MHz cores, 16~MB of flash, an OV5640 image sensor, and 8~MB of external PSRAM. The depth network reads a \(176 \times 256\) center window of the photograph.
+
+\subsection{Research Questions}
+\label{sec:questions}
+
+Two questions organize the experiments that follow:
+
+\begin{enumerate}
+\item \emph{Why does a student much smaller than its teacher lose the depth contrast along object outlines, and how much of that contrast can distillation recover?}
+Section~\ref{ch:results} traces boundary collapse under scale-and-shift normalization in the 170k-parameter GoDepthV1 student, then measures how much contrast the anchored loss restores through extreme-view parallax and rendering fidelity on 1{,}000 held-out scenes and a single-pass sealed holdout.
+
+\item \emph{How does that contrast change with the amount of training data and the size of the student?}
+Section~\ref{ch:results} trains with the anchored loss on 4k to 64k photographs and compares GoDepthV2, GoDepthV2M, and GoDepthV2S, which range from 1.57M to 568k parameters.
+\end{enumerate}
+
+Two further checks show that the recovered contrast holds up outside the training distribution and on the chip. Section~\ref{ch:sensor} scores the students against physical sensor depth and published lightweight models, and Section~\ref{ch:board} measures INT8 accuracy and inference time on the ESP32. As an end-to-end demonstration, the board also captures a photograph and estimates its depth on the chip (Section~\ref{sec:demo}). Every qualitative photograph shown in this paper is either a held-out frame from Megalith-10M~\cite{ollin2024megalith} or a frame from one of the four public sensor-depth datasets.

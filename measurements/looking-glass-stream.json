@@ -1,0 +1,87 @@
+{
+  "supplement": true,
+  "display": {
+    "device": "Looking Glass Go",
+    "panel_resolution": [1440, 2560],
+    "cpu": "4x Cortex-A53",
+    "decoder": "libturbojpeg (TJPF_BGRX, 4 worker processes)"
+  },
+  "packet_protocol": "LKG1",
+  "jpeg_subsampling": "4:4:4",
+  "decode_benchmark_24_frames_q40": [
+    {"workers": 1, "mode": "full_frame", "wall_ms": 2387.9, "fps": 10.05, "median_ms": 99.1, "max_ms": 99.7},
+    {"workers": 2, "mode": "full_frame", "wall_ms": 1261.9, "fps": 19.02, "median_ms": 104.2, "max_ms": 106.8},
+    {"workers": 3, "mode": "full_frame", "wall_ms": 924.3, "fps": 25.97, "median_ms": 108.5, "max_ms": 121.6},
+    {"workers": 4, "mode": "full_frame", "wall_ms": 811.5, "fps": 29.58, "median_ms": 113.2, "max_ms": 144.3},
+    {"workers": 4, "mode": "four_strips_1440x640", "wall_ms": 1146.8, "fps": 20.93, "median_ms": 45.6, "max_ms": 79.9}
+  ],
+  "bgrx_copy_median_ms": {
+    "memoryview": 3.7,
+    "ctypes_memmove": 4.8,
+    "mmap_write": 6.3,
+    "bytearray_slice": 48.8
+  },
+  "live_streams": [
+    {
+      "name": "pillow_baseline_24fps",
+      "source": "portrait_phone_clip",
+      "target_fps": 24,
+      "jpeg_quality": 40,
+      "frames_sent": 534,
+      "frames_painted": 70,
+      "decode_median_ms": 467.0,
+      "painted_fps": 2.0
+    },
+    {
+      "name": "turbojpeg_4proc_24fps_silent",
+      "source": "portrait_phone_clip",
+      "target_fps": 24,
+      "jpeg_quality": 40,
+      "source_frames": 793,
+      "skipped_frames": 313,
+      "frames_sent": 480,
+      "frames_painted": 477,
+      "median_jpeg_bytes": 304164,
+      "encode_median_ms": 13.7,
+      "send_median_ms": 0.09,
+      "decode_median_ms": 98.2,
+      "paint_median_ms": 17.0,
+      "wall_s": 33.50,
+      "painted_fps": 14.2
+    },
+    {
+      "name": "live_12fps_q40",
+      "source": "portrait_phone_clip",
+      "target_fps": 12,
+      "jpeg_quality": 40,
+      "source_frames": 1442,
+      "skipped_frames": 20,
+      "frames_painted": 1422,
+      "median_paint_interval_ms": 84.7,
+      "painted_fps": 11.83,
+      "median_jpeg_kb": 400,
+      "send_median_ms": 0.1,
+      "decode_median_ms": 104.7,
+      "audio_hitching": false
+    },
+    {
+      "name": "live_12fps_q55",
+      "source": "portrait_phone_clip",
+      "target_fps": 12,
+      "jpeg_quality": 55,
+      "source_frames_before_stop": 1005,
+      "kept_frames": 892,
+      "skipped_frames": 113,
+      "frames_over_83ms_lag": 310,
+      "median_jpeg_kb": 502,
+      "send_median_ms": 30.1,
+      "audio_hitching": true
+    }
+  ],
+  "jpeg_size_probe_kb": {
+    "q20_median_kb": 247,
+    "q40_median_kb": 391,
+    "q55_median_kb": 498,
+    "encode_median_ms": 13.0
+  }
+}

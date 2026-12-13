@@ -1,0 +1,138 @@
+﻿\section{Distillation Progression from Collapse to Recovery}
+\label{ch:results}
+
+Figure~\ref{fig:collapse} and Table~\ref{tab:progression} trace boundary retention on the 1,000-photograph curve holdout across loss functions, dataset sizes, and architectures, starting from the 170k-parameter GoDepthV1 baseline trained under the scale-and-shift-invariant loss.
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lllrrrrrr@{}}
+\toprule
+Model & Loss & Images & MAE (\(\downarrow\)) & Near (\(\downarrow\)) & Spearman (\(\uparrow\)) & Inv. (\(\downarrow\)) & Half-c. (\(\uparrow\)) & Bnd.\ F1 (\(\uparrow\)) \\
+\midrule
+GoDepthV1 (170k, ep.\ 30) & SSI & 4k & 0.187 & 0.360 & 0.717 & 29 & 0.03\% & 0.546 \\
+GoDepthV1 + Edge (170k) & SSI + edge & 4k & 0.174 & 0.191 & 0.716 & 31 & 7.2\% & 0.573 \\
+GoDepthV1 + Anchor (170k) & Anchored & 4k & 0.160 & 0.247 & 0.731 & 22 & 23.9\% & 0.625 \\
+GoDepthV1 + Anchor (170k) & Anchored & 64k & 0.118 & 0.174 & 0.825 & 12 & 54.5\% & 0.723 \\
+\midrule
+GoDepthV2 depth-only (1.57M) & Anchored & 64k & 0.105 & \textbf{0.151} & 0.859 & 10 & \textbf{62.1\%} & 0.755 \\
+GoDepthV2 (1.57M, ep.\ 43) & Anchored + feat & 64k & \textbf{0.104} & \textbf{0.151} & \textbf{0.867} & 9 & 61.0\% & \textbf{0.756} \\
+GoDepthV2M (1.20M, ep.\ 50) & Anchored + feat & 64k & 0.109 & 0.161 & 0.855 & \textbf{5} & 55.6\% & 0.736 \\
+GoDepthV2S (568k, ep.\ 50) & Anchored + feat & 64k & 0.116 & 0.167 & 0.831 & 10 & 43.6\% & 0.702 \\
+\midrule
+\multicolumn{9}{@{}l}{\emph{Research comparison (ImageNet-pretrained encoders, 4k SSI, evaluation only; never exported):}} \\
+MobileNetV3-Small + dec. & SSI & 4k & 0.152 & 0.282 & 0.806 & 13 & --- & 0.568 \\
+MobileNetV2 + dec. & SSI & 4k & 0.158 & 0.305 & 0.805 & 13 & --- & 0.578 \\
+\bottomrule
+\end{tabular}
+\caption{Student progression on the 1,000-photograph curve holdout. \emph{Near} is MAE on pixels with teacher depth \(\ge 0.75\); \emph{Inv.} counts images with Spearman \(\rho < 0\); \emph{Half-c.} is frozen strong-edge half-contrast retention across 94 qualifying scenes (GoDepthV1 best epoch 23 is 0.185 MAE / 0.05\% half-c.; curve-wide log half-contrast is 61.6\% for GoDepthV2, 56.5\% for V2M, and 43.2\% for V2S); \emph{Bnd.\ F1} matches depth edges within 2 pixels (GoDepthV2 reports epoch-50 boundary F1 0.756).}
+\label{tab:progression}
+\end{table*}
+
+\subsection{Boundary Collapse under Scale-Invariant Training}
+\label{sec:collapse}
+
+Under the SSI objective on 4,000 photographs, GoDepthV1 reached 0.717 Spearman correlation and 0.187 MAE at epoch 30 (0.185 at best epoch 23), yet retained only 0.03\% of strong horizontal teacher jumps at half contrast across the 94-scene frozen diagnostic (0.05\% at epoch 23). SSI divides each map by its own standard deviation, so a smooth vertical gradient satisfies global ordering at little cost while flattening foreground silhouettes.
+
+Controlled ablations identify why removing variance division drives recovery. On an earlier 85k-parameter student (4k images, seeds 0--2), swapping SSI for plain L1 plus gradients lowered curve MAE from 0.241 to 0.181 (seed 2: 0.181; seed 1 collapsed on the low rail). Half-contrast stayed under 0.8\%, so global scale improved while foreground edges stayed flat. On the 170k GoDepthV1 architecture (4k images), adding the signed depth-jump penalty while keeping SSI (GoDepthV1 + Edge) lifted frozen retention from 0.03\% to 7.2\% (near-band MAE 0.191), and quadrupling the multi-scale gradient weight to 2.0 under SSI+edge actually dropped retention back to 0.64\% (seed 0) and 0.20\% (seed 2). Dropping SSI variance division altogether via the anchored loss on the same 170k architecture jumped retention more than \(3\times\) to 23.9\% at 4k images (MAE 0.160, Spearman 0.731) and 54.5\% at 64k images (MAE 0.118, Spearman 0.825). Variance division was therefore the dominant cause of boundary collapse, with the 170k parameter count and the gradient weight playing smaller roles.
+
+\subsection{Scaling to the GoDepthV2 Family}
+\label{sec:v2family}
+
+With the anchored loss and 64k photographs held fixed, widening the network from 170k GoDepthV1 to 1.57M GoDepthV2 (depth-only, 30 epochs) lowered MAE from 0.118 to 0.105, raised Spearman from 0.825 to 0.859, and lifted frozen half-contrast retention from 54.5\% to 62.1\%. Extending training to 50 epochs with stride-8/16 ViT-S/14 feature distillation and camera augmentation yielded the best checkpoint at epoch 43 (MAE 0.1035, near-band MAE 0.151, Spearman 0.867, 9 inversions out of 1,000, 61.0\% frozen half-contrast retention, and 0.756 boundary F1 at epoch 50). All three from-scratch GoDepthV2 models clearly exceed the 4k SSI-trained ImageNet-pretrained MobileNetV3-Small (0.152 MAE, 0.806 Spearman) and MobileNetV2 (0.158 MAE, 0.805 Spearman) comparisons.
+
+Training GoDepthV2M (1.20M parameters) and GoDepthV2S (568k parameters) under the identical 64k, 50-epoch recipe reveals a clean accuracy-compute tradeoff. Despite cutting multiply-accumulates nearly in half (from 437M to 220M) by moving early processing to stride 4 with a slim 16-channel lift, GoDepthV2M stays within 0.005 MAE of GoDepthV2 (0.1091 vs.\ 0.1035), holds 0.855 Spearman with only 5 reversals, and retains 55.6\% frozen half-contrast. GoDepthV2S cuts MACs to 89M and stops at a \(64 \times 44\) head, reaching 0.1158 MAE, 0.831 Spearman, and 43.6\% half-contrast retention. This is lower error and higher rank correlation than the 64k 170k GoDepthV1 baseline (0.1185 MAE, 0.825 Spearman), and its coarser head leaves sharp foreground jumps softer. Figure~\ref{fig:refstrip} illustrates this qualitative progression across three held-out scenes. GoDepthV1 produces a smooth background slope, and GoDepthV2S, GoDepthV2M, and GoDepthV2 progressively sharpen the foreground crowd, coastal silhouette, and doorway recess toward the teacher.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{final-figures/fig03_reference_progression.png}
+\caption{Qualitative progression on three held-out Megalith-10M scenes (\emph{Street crowd}, \emph{Shoreline figure}, and \emph{Dark opening}) on the \(176 \times 256\) window. Every depth map shares the Inferno scale (brighter = nearer). GoDepthV1 flattens foreground silhouettes into a smooth vertical gradient. GoDepthV2S, GoDepthV2M, and GoDepthV2 recover crisp local separation approaching the Depth Anything~V2 Small teacher.}
+\label{fig:refstrip}
+\end{figure*}
+
+\subsection{Scanline Depth Profiles and Extreme-View Parallax}
+\label{sec:parallax}
+
+Because disparity in a synthesized view is proportional to the depth change across a foreground outline, Figure~\ref{fig:profiles} plots horizontal depth profiles directly across the street crowd (row 190) and shoreline figure (row 124) alongside the resulting extreme-view separation across the view fan. On the street scene, the teacher places the foreground crowd 14.21 pixels apart from the background across extreme views (14.28 pixels after a round-trip through the \(128 \times 88\) head grid). GoDepthV1 reduces that separation to 6.34 pixels (less than half the teacher's parallax), leaving the trace almost flat across the crowd. Adding an edge penalty recovers 7.54 pixels. GoDepthV2 tracks the foreground plateau closely and restores 11.77 pixels of separation (83\% of the teacher).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.95\textwidth]{final-figures/fig04_street_profiles_parallax.pdf}
+\caption{Horizontal depth profiles extracted from the \emph{Street crowd} (row 190, left) and \emph{Shoreline figure} (row 124, right) scenes. Shaded bands mark the foreground target and reference background regions, with extreme-view separation (pixels across the view fan) annotated inline. GoDepthV2 restores 83\% of the teacher's street-crowd parallax, while on the 6-pixel-wide shoreline figure it overshoots a subtle 0.04 teacher step into a 2.17-pixel jump.}
+\label{fig:profiles}
+\end{figure*}
+
+The shoreline profile illustrates a caveat of the same loss: because the standing figure is only six pixels wide, the teacher assigns a subtle 0.04 step (0.96~px separation), which GoDepthV2 overshoots to 2.17~px—stronger pop-out, but an error in magnitude on narrow dark silhouettes.
+
+To verify that these scanline gains generalize beyond two reference scenes, Table~\ref{tab:parallax} evaluates the exact production disparity shaper and back-to-front scanline splat (central \(140 \times 256\) tiles at \(\beta = \pm 1\)) across all 1,000 curve holdout photographs and all 94 frozen strong-edge scenes. Under SSI, GoDepthV1 retains a median of only 4.8\% of teacher foreground-to-background separation (IQR 1.5--10.7\%) and renders extreme views at 19.94~dB PSNR (L1 14.30/255), barely above a flat zero-parallax plane (18.84~dB). Switching to the anchored loss at 64k images lifts GoDepthV1 median retention to 72.3\% (22.02~dB), and GoDepthV2 reaches 1.60~px mean shift error (median 1.30~px), 9.40/255 rendered L1, 22.77~dB PSNR (\(+2.83\)~dB over SSI), and 80.7\% median strong-edge parallax retention (IQR 65.1--97.0\%). Both deployed INT8 graphs stay within 0.63--0.76~dB PSNR of float32 (22.14~dB for GoDepthV2 INT8; 21.70~dB for 4-group-split GoDepthV2M INT8).
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{@{}lrrrl@{}}
+\toprule
+Model & Shift px (mean / med) & View L1 (/255) (\(\downarrow\)) & View PSNR dB (\(\uparrow\)) & 94-scene Parallax Ret.\ (med [IQR]) \\
+\midrule
+Flat baseline (zero parallax) & 4.38 / 4.30 & 16.11 & 18.84 & 0.0\% [0.0--0.0\%] \\
+GoDepthV1 (SSI, 4k) & 3.11 / 2.72 & 14.30 & 19.94 & 4.8\% [1.5--10.7\%] \\
+GoDepthV1 + Anchor (64k) & 1.92 / 1.59 & 10.57 & 22.02 & 72.3\% [53.1--97.5\%] \\
+GoDepthV2S (FP32) & 1.89 / 1.55 & 10.51 & 22.01 & 71.4\% [50.7--91.3\%] \\
+GoDepthV2M (FP32) & 1.72 / 1.36 & 9.84 & 22.46 & 76.8\% [61.1--98.2\%] \\
+GoDepthV2M (4-Group INT8) & 2.00 / 1.69 & 10.89 & 21.70 & 83.2\% [64.8--114.5\%] \\
+GoDepthV2 (FP32) & \textbf{1.60 / 1.30} & \textbf{9.40} & \textbf{22.77} & \textbf{80.7\% [65.1--97.0\%]} \\
+GoDepthV2 (INT8) & 1.85 / 1.55 & 10.23 & 22.14 & 85.5\% [67.4--101.5\%] \\
+\bottomrule
+\end{tabular}
+\caption{Aggregate view-synthesis quality across all 1,000 curve holdout photographs and 94 frozen strong-edge scenes using production disparity shaping and scanline splatting (\(\beta = \pm 1\) central \(140 \times 256\) tiles vs.\ teacher-rendered tiles). INT8 models occasionally exceed 100\% median step ratio due to coarser quantization steps while preserving tight overall shift MAE.}
+\label{tab:parallax}
+\end{table*}
+
+\subsection{Sealed Report Holdout and Orientation-Prior Probe}
+\label{sec:sealed}
+
+To check for overfitting to the curve holdout and verify post-training quantization on unseen photographers, GoDepthV2 (epoch 43) was scored once in float32 and once in \texttt{w8a8} INT8 on the sealed 1,000-photograph report holdout (265 unseen photographers); GoDepthV2M and GoDepthV2S did not reopen the sealed split. Table~\ref{tab:sealed} shows a curve-to-report gap of only 0.0032 MAE (0.1067 vs.\ 0.1035), well inside the 95\% photographer-clustered bootstrap interval. Post-training \texttt{w8a8} quantization adds \(+0.0126\) MAE on curve (0.1161) and \(+0.0122\) on report (0.1189), clearing the predeclared \(+0.015\) ceiling with 0.990 FP32-vs-INT8 cosine similarity.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{@{}lrrrrl@{}}
+\toprule
+Split & Prec. & MAE & Near & \(\rho\) & 95\% CI (MAE) \\
+\midrule
+Curve (259 ph.) & FP32 & 0.1035 & 0.151 & 0.867 & 0.099--0.110 \\
+Curve (259 ph.) & INT8 & 0.1161 & 0.168 & 0.841 & --- \\
+Report (265 ph.) & FP32 & 0.1067 & 0.163 & 0.855 & 0.102--0.115 \\
+Report (265 ph.) & INT8 & 0.1189 & 0.180 & 0.830 & 0.115--0.129 \\
+\bottomrule
+\end{tabular}
+\caption{GoDepthV2 (epoch 43) generalization from the curve holdout to the single-pass sealed report holdout in FP32 and \texttt{w8a8} INT8, with 95\% photographer-clustered bootstrap intervals (1,000 draws). Reversals are 9 on Curve and 11 on Report in both precisions.}
+\label{tab:sealed}
+\end{table}
+
+Despite strong upright generalization, GoDepthV2 fails the predeclared blank-input row-bias gate. To separate harmful shortcut memorization from a legitimate upright-camera gravity prior, Table~\ref{tab:orientation} compares the ViT-S/14 teacher, GoDepthV2 (epoch 43), GoDepthV2M (epoch 50), and published FastDepth across blank mid-gray input, 200 stratified curve scenes (100 highest vs.\ 100 lowest teacher row-variance share), and handheld camera roll (\(\pm 8^\circ\) and \(\pm 15^\circ\), rotated before center cropping to avoid border artifacts, then unrotated on the valid interior mask).
+
+Three findings emerge. First, GoDepthV2's row-variance share tracks the scene: it rises to 0.962 on horizon scenes (teacher 0.986) and drops to 0.287 on non-horizon close-up/indoor scenes (teacher 0.166). FastDepth stays compressed near 0.446 on non-horizon frames. Second, when non-horizon scenes are flipped vertically, GoDepthV2's flip-back agreement rises to \(+0.540\) mean (\(+0.596\) median; \(+0.905\) on macro \emph{Flowers}), and FastDepth stays negative (\(-0.191\)). On inverted horizon scenes, compact CNNs rely on the upright sky-above-ground prior (\(-0.567\)), explaining why enforcing vertical invariance via circular vertical roll or row-mean removal on GoDepthV1 ruined upright MAE (0.252 and 0.562) and collapsed strong jumps to 0\%. Third, under realistic handheld tilt, GoDepthV2 retains 0.953 Spearman at \(\pm 8^\circ\) (MAE 0.033) and 0.926 at \(\pm 15^\circ\) (MAE 0.049), approaching the 24.8M ViT teacher (0.970 / 0.965) and exceeding FastDepth (0.833 / 0.703) by 0.11--0.22 Spearman. Zero-padded convolutions leak border coordinates on flat mid-gray inputs (correlation \(+0.948\) at epoch 43; \(+0.846\) at epoch 50; FastDepth \(-0.806\)). The deployment domain is therefore upright handheld or mounted photography, and the blank-input release gate stays open.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.0pt}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+Probe (200 strat.\ scenes) & Teacher & V2 & V2M & FastD. \\
+\midrule
+Blank mid-gray \(\rho\) vs.\ row & \(-0.136\) & \(+0.948\) & \(+0.897\) & \(-0.806\) \\
+Horizon (100): row share & 0.986 & 0.962 & 0.963 & 0.732 \\
+Horizon (100): flip-back \(\rho\) & \(+0.510\) & \(-0.567\) & \(-0.646\) & \(-0.282\) \\
+Non-hor.\ (100): row share & 0.166 & 0.287 & 0.304 & 0.446 \\
+Non-hor.\ (100): flip-back \(\rho\) & \(+0.862\) & \(+0.540\) & \(+0.446\) & \(-0.191\) \\
+Handheld tilt \(\pm 8^\circ\) \(\rho\) & 0.970 & 0.953 & 0.948 & 0.833 \\
+Handheld tilt \(\pm 15^\circ\) \(\rho\) & 0.965 & 0.926 & 0.912 & 0.703 \\
+\bottomrule
+\end{tabular}
+\caption{Comparative orientation-prior and tilt probe across Depth Anything~V2 Small, GoDepthV2 (ep.\ 43), GoDepthV2M (ep.\ 50), and published FastDepth on blank input, 100 horizon vs.\ 100 non-horizon curve scenes, and handheld roll.}
+\label{tab:orientation}
+\end{table}

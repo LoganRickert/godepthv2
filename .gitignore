@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+build/
+dist/
+*.pyd
+*.so
+src/godepthv2/cy_views.c
+
+# Local secrets and device config
+.env
+camera/main/wifi_config.h
+
+# Local datasets, caches, and run outputs
+data/
+cache/
+out/
+runs/
+*.[mM][oO][vV]
+*.[mM][pP]4
+
+# ESP-IDF generated files
+camera/build/
+camera/managed_components/
+camera/dependencies.lock
+camera/sdkconfig
+camera/sdkconfig.old
+
+# LaTeX build intermediates (keep paper/main.pdf)
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.fdb_latexmk
+paper/*.fls
+paper/*.log
+paper/*.out
+paper/*.synctex.gz
+paper/*.xdv
+paper/build/

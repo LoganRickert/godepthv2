@@ -1,0 +1,6 @@
+#pragma once
+
+// Copy this file to wifi_config.h (untracked by git) before building with Wi-Fi enabled.
+#define GODEPTH_WIFI_SSID "YOUR_SSID"
+#define GODEPTH_WIFI_PASS "YOUR_PASS"
+#define GODEPTH_DISPLAY_HOST "192.0.2.10"

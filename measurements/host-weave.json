@@ -1,0 +1,65 @@
+{
+  "supplement": true,
+  "source": "portrait_phone_clip_1080x1920",
+  "output_resolution": [1440, 2560],
+  "views": 66,
+  "warmup_frames": 20,
+  "timed_frames": 45,
+  "host_hardware": {
+    "cpu": "Intel Core i7-13700K",
+    "gpu": "NVIDIA GeForce RTX 4070 Ti SUPER 16 GiB"
+  },
+  "runs": [
+    {
+      "model": "GoDepthV2",
+      "path": "cython",
+      "median_ms": {"decode": 5.77, "window": 3.14, "depth": 9.38, "views": 9.56, "pack": 3.41, "weave": 16.2, "total": 47.7},
+      "spread_ms": {"min": 41.8, "median": 47.7, "p95": 52.8, "max": 54.0},
+      "fps_median": 20.96,
+      "fps_wall": 20.68
+    },
+    {
+      "model": "GoDepthV2",
+      "path": "prefetch",
+      "median_ms": {"decode": 0.24, "window": 3.30, "depth": 10.08, "views": 7.89, "pack": 3.86, "weave": 16.0, "total": 41.7},
+      "spread_ms": {"min": 35.0, "median": 41.7, "p95": 51.6, "max": 94.7},
+      "fps_median": 24.01,
+      "fps_wall": 23.17,
+      "peak_rss_gb": 1.37
+    },
+    {
+      "model": "GoDepthV2M",
+      "path": "cython",
+      "median_ms": {"decode": 5.55, "window": 3.19, "depth": 8.60, "views": 9.71, "pack": 3.36, "weave": 15.8, "total": 46.6},
+      "spread_ms": {"min": 41.7, "median": 46.6, "p95": 49.5, "max": 50.4},
+      "fps_median": 21.47,
+      "fps_wall": 21.53
+    },
+    {
+      "model": "GoDepthV2M",
+      "path": "prefetch",
+      "median_ms": {"decode": 0.25, "window": 3.34, "depth": 9.01, "views": 8.07, "pack": 3.92, "weave": 15.6, "total": 40.5},
+      "spread_ms": {"min": 35.8, "median": 40.5, "p95": 44.9, "max": 94.0},
+      "fps_median": 24.71,
+      "fps_wall": 23.77,
+      "peak_rss_gb": 1.38
+    },
+    {
+      "model": "GoDepthV2S",
+      "path": "cython",
+      "median_ms": {"decode": 5.65, "window": 3.32, "depth": 7.10, "views": 9.88, "pack": 3.55, "weave": 16.8, "total": 46.6},
+      "spread_ms": {"min": 42.0, "median": 46.6, "p95": 49.5, "max": 50.1},
+      "fps_median": 21.46,
+      "fps_wall": 21.46
+    },
+    {
+      "model": "GoDepthV2S",
+      "path": "prefetch",
+      "median_ms": {"decode": 0.25, "window": 3.34, "depth": 7.09, "views": 7.60, "pack": 3.84, "weave": 15.9, "total": 38.3},
+      "spread_ms": {"min": 34.5, "median": 41.0, "p95": 41.0, "max": 47.7},
+      "fps_median": 26.11,
+      "fps_wall": 25.68,
+      "peak_rss_gb": 1.36
+    }
+  ]
+}

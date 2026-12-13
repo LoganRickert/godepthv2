@@ -1,0 +1,24 @@
+﻿\section{Limitations, Open Gates, and Conclusion}
+\label{ch:conclusion}
+
+\subsection{Limitations and Open Validation Gates}
+\label{sec:limits}
+
+Four technical boundaries remain open:
+
+\begin{enumerate}
+\item \emph{Orientation scope and blank-input gate:} GoDepthV2 handles handheld roll cleanly (\(\rho = 0.953\) at \(\pm 8^\circ\), \(0.926\) at \(\pm 15^\circ\)) and adapts its row variance to non-horizon scenes, but zero-padded convolutions still leak a vertical ramp on blank mid-gray input (\(\rho = +0.948\) at ep.\ 43; \(+0.846\) at ep.\ 50) and invert upside-down horizon views. Deployment is therefore scoped to upright handheld or mounted photography, and epoch~43 remains unlocked until border-padding mitigation is trained.
+\item \emph{Unrun ablations and hardware sweeps:} Isolating \texttt{L1} alone, \texttt{L1+msgrad}, and \texttt{L1+jump} individually on the 170k/1.57M models and running multi-seed 64k sweeps were not executed. On hardware, GoDepthV2S timing (161~ms) comes from a 1-epoch scratch graph, so epoch-50 weights remain untimed, GoDepthV2S was not scored on sensors, and 4-group-split GoDepthV2M has not yet been timed on two cores or inside the full capture loop (nor mitigated via QAT for its \(+0.018\) host PTQ gap).
+\item \emph{Thin-object overshoot and disocclusion:} Anchored jump training can exaggerate narrow dark silhouettes (e.g., the 6-pixel shoreline figure), and farther-neighbor hole filling cannot hallucinate detailed textures behind wide foreground shifts.
+\item \emph{Capture energy and sensor headroom:} Battery energy per capture is unmeasured, and with GoDepthV2 resident in PSRAM, OV5640 resolutions above QXGA (\(2048 \times 1536\)) exhaust the largest contiguous PSRAM block during JPEG decode.
+\end{enumerate}
+
+\subsection{Conclusion}
+\label{sec:conclusion}
+
+Anchored depth-jump distillation yields a compact monocular depth model that keeps the boundary contrast that view synthesis needs. The baseline, a 170k-parameter student trained under a scale-and-shift-invariant loss, reached 0.717 Spearman correlation with 0.03\% of strong horizontal jumps and 4.8\% median extreme-view parallax separation across 94 strong-edge scenes. Replacing variance division with an anchored depth-jump loss, scaling training to 64k photographs, and widening the ESP-DL-compatible architecture to GoDepthV2 lifted strong-jump retention to 61.0\%, raised 1{,}000-photo extreme-view rendering PSNR from 19.94 to 22.77~dB (22.14~dB in INT8), and transferred across four evaluation-only sensor benchmarks (four-set mean Spearman 0.791 in float32 and 0.754 in deployed INT8, well ahead of published float32 peers).
+
+On the ESP32-S3, stage profiling showed that \(128 \times 88\) tensors consume 36\% of latency for 18\% of arithmetic, guiding GoDepthV2M (367~ms single-core, 0.738 INT8 sensor mean) and GoDepthV2S (161~ms graph latency). Splitting GoDepthV2M's 768-channel \texttt{s5b} depthwise layer into four magnitude-grouped branches at export time solved per-tensor INT8 collapse on silicon (\(<0.006\) chip-to-host MAE for 9~ms, zero retraining). The weights and activation arena fit in the 8~MB PSRAM heap (Figure~\ref{fig:memory}). Closing the blank-input gate remains open.
+
+\paragraph{Note on Computational and Drafting Tools.}
+Generative AI tools were used as general-purpose aids during portions of software engineering, experimental tooling, and manuscript preparation. All experimental designs, on-device measurements, numerical results, and technical claims were independently executed and verified by the author.

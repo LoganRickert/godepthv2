@@ -1,0 +1,74 @@
+﻿\section{Physical Sensor Benchmarks and Lightweight Peers}
+\label{ch:sensor}
+
+Distillation scores on Megalith-10M measure only how faithfully a student mimics Depth Anything~V2 Small; they cannot rule out systematic errors inherited from the teacher itself. To test geometric accuracy against measured physical depth and benchmark GoDepthV2 against published lightweight monocular networks, I ran an evaluation-only comparison across four standard sensor datasets and inspected qualitative outputs on both general photography and sensor frames.
+
+\subsection{Protocol and Fair Alignment}
+\label{sec:sensor-proto}
+
+The four evaluation-only benchmarks span indoor structured light, indoor laser scanning, stereo matching, and outdoor road disparity: NYU Depth~v2 Eigen test~\cite{silberman2012nyu,eigen2014depth} (654 Kinect scenes), iBims-1 core~\cite{koch2018ibims} (100 indoor laser scenes, excluding holes and glass), Middlebury 2014 quarter training~\cite{scharstein2014middlebury} (15 high-resolution stereo scenes), and KITTI 2015 scene-flow training~\cite{menze2015kitti} (200 driving scenes with \texttt{disp\_occ\_0}).
+Because GoDepthV2 operates on a portrait \(176 \times 256\) center window while the four datasets provide landscape frames, every model is scored on the identical center window and valid sensor mask (plus full-frame scoring as a sensitivity check). Each peer runs at its native input resolution (\(224 \times 224\) for FastDepth, \(512 \times 256\) for PyD-Net, \(48 \times 48\) for \(\mu\)PyD-Net, \(176 \times 256\) for GoDepthV2/V2M), and its output is bilinearly resampled onto the \(176 \times 256\) valid mask. Peer checkpoints are evaluated \emph{as released} to test whether an existing published lightweight model can drop directly into this camera's portrait window. I do not retrain FastDepth on 64k Megalith-10M because its 27 \texttt{ReLU6}/\texttt{Clip} layers and \(112 \times 112 \times 64\) skip tensors were not designed for ESP-DL; its in-domain NYU strength is reported explicitly below.
+
+Every prediction is inverted if necessary so nearer is larger, aligned per image to ground-truth inverse depth \(1/z\) via closed-form least squares~\cite{ranftl2022midas}, and scored by Spearman \(\rho\), AbsRel, and \(\delta_1\) (fraction within \(1.25\times\) of true meters), alongside a zero-parameter \emph{Vertical Ramp} baseline predicting purely row index \(y\).
+
+\subsection{Quantitative Comparison across Four Sensor Datasets}
+\label{sec:sensor-scores}
+
+Figure~\ref{fig:sensor} and Table~\ref{tab:sensor} report both float32 and deployed \texttt{ESP32\_S3\_INT8} scores on the display center window. In float32, GoDepthV2 averages 0.791 Spearman (0.821 \(\delta_1\)) across the four sets versus 0.965 for the 24.8M teacher, with GoDepthV2M at 0.774 (0.810 \(\delta_1\)). Post-training INT8 quantization preserves that cross-domain advantage: exported GoDepthV2 (INT8) averages 0.754 Spearman (0.777 \(\delta_1\), \(-0.037\) vs.\ float32) and 4-group-split GoDepthV2M (INT8) averages 0.738 (0.767 \(\delta_1\), \(-0.036\) vs.\ float32). Both remain ahead of float32 FastDepth (0.636 / 0.678), PyD-Net (0.513 / 0.609), \(\mu\)PyD-Net (0.276 / 0.520), and the Vertical Ramp (0.616 / 0.674). GoDepthV2S has not been run on the sensor benchmarks.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.96\textwidth]{final-figures/fig05_sensor_benchmark.pdf}
+\caption{Per-image aligned evaluation on four sensor-depth datasets (display center window, matching Table~\ref{tab:sensor}): Spearman \(\rho\) (left), \(\delta_1\) accuracy (center), and equal-weight four-set mean \(\rho\) (right). Hollow markers show exported \texttt{ESP32\_S3\_INT8} graphs; dashed gold ticks mark the \emph{Vertical Ramp} (mean 0.616). Both float32 and deployed INT8 GoDepthV2/V2M trail only the teacher in the four-set mean, while FastDepth leads its NYU training set.}
+\label{fig:sensor}
+\end{figure*}
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4.1pt}
+\begin{tabular}{@{}lrrrrrrrrrrr@{}}
+\toprule
+ & \multicolumn{2}{c}{NYU (654)} & \multicolumn{2}{c}{iBims-1 (100)} & \multicolumn{2}{c}{Middlebury (15)} & \multicolumn{2}{c}{KITTI (200)} & \multicolumn{3}{c}{4-set mean} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}\cmidrule(lr){10-12}
+Model & \(\rho\) & \(\delta_1\) & \(\rho\) & \(\delta_1\) & \(\rho\) & \(\delta_1\) & \(\rho\) & \(\delta_1\) & \(\rho\) (\(\uparrow\)) & \(\delta_1\) (\(\uparrow\)) & Full \(\rho\) \\
+\midrule
+Depth Anything~V2 S (24.8M) & 0.957 & 0.974 & 0.964 & 0.976 & 0.946 & 0.934 & 0.994 & 0.975 & 0.965 & 0.965 & 0.955 \\
+\midrule
+GoDepthV2 (FP32, 1.57M) & 0.768 & 0.829 & \textbf{0.658} & \textbf{0.852} & \textbf{0.768} & \textbf{0.713} & 0.968 & 0.889 & \textbf{0.791} & \textbf{0.821} & \textbf{0.742} \\
+GoDepthV2 (INT8, deployed) & 0.706 & 0.767 & 0.615 & 0.805 & 0.745 & 0.674 & 0.950 & 0.863 & 0.754 & 0.777 & 0.655 \\
+GoDepthV2M (FP32, 1.20M) & 0.745 & 0.816 & 0.618 & 0.839 & 0.761 & 0.691 & \textbf{0.973} & \textbf{0.893} & 0.774 & 0.810 & 0.715 \\
+GoDepthV2M (4-Grp INT8) & 0.707 & 0.782 & 0.579 & 0.810 & 0.708 & 0.638 & 0.957 & 0.838 & 0.738 & 0.767 & 0.679 \\
+\midrule
+FastDepth (1.35M, 321M)\(^\dagger\) & \textbf{0.785} & \textbf{0.846} & 0.636 & 0.844 & 0.575 & 0.586 & 0.548 & 0.436 & 0.636 & 0.678 & 0.681 \\
+PyD-Net (1.97M, 4.93B)\(^\ddagger\) & 0.461 & 0.633 & 0.295 & 0.659 & 0.445 & 0.452 & 0.851 & 0.690 & 0.513 & 0.609 & 0.487 \\
+\(\mu\)PyD-Net (108k, 89M) & 0.394 & 0.632 & 0.264 & 0.659 & 0.404 & 0.454 & 0.041 & 0.333 & 0.276 & 0.520 & 0.260 \\
+Vertical Ramp (0 params) & 0.592 & 0.685 & 0.348 & 0.674 & 0.562 & 0.514 & 0.962 & 0.821 & 0.616 & 0.674 & 0.552 \\
+\bottomrule
+\end{tabular}
+\caption{Evaluation-only sensor benchmarks on the display center window (plus equal-weight four-set full-frame Spearman \(\rho\)). Bold marks the best compact student per column. INT8 rows evaluate the exact \texttt{esp-ppq} \texttt{ESP32\_S3\_INT8} graphs. \(^\dagger\)FastDepth trained on NYU Depth~v2. \(^\ddagger\)PyD-Net trained on KITTI stereo.}
+\label{tab:sensor}
+\end{table*}
+
+Domain specificity explains the per-dataset pattern. FastDepth leads on NYU Depth~v2 (0.785 vs.\ 0.768 Spearman, 0.846 vs.\ 0.829 \(\delta_1\), AbsRel 0.125 vs.\ 0.154), its training set, and widens that margin on full-frame NYU (0.843 vs.\ 0.722) and iBims-1 (0.700 vs.\ 0.677) where its \(224 \times 224\) square input sees full rooms. Outside indoor rooms, FastDepth drops to 0.575 on Middlebury and 0.548 on KITTI (AbsRel 0.827), below the Vertical Ramp. PyD-Net shows the mirror pattern: trained on KITTI stereo, it reaches 0.851 on KITTI but falls to 0.295--0.461 indoors. On the KITTI center crop, the Vertical Ramp already scores 0.962 Spearman because a flat roadway recedes monotonically, yet its AbsRel is 1.423 versus 0.235 for GoDepthV2 FP32 (0.169 INT8) and 0.201 for GoDepthV2M FP32 (0.301 INT8). On full-frame scoring, GoDepthV2 FP32 leads the four-set mean at 0.742 (0.715 for V2M FP32), while GoDepthV2M INT8 (0.679) matches float32 FastDepth (0.681) and edges out GoDepthV2 INT8 (0.655).
+
+\subsection{Qualitative Comparison on General Photography and Sensor Scenes}
+\label{sec:sensor-qual}
+
+Visual inspection reveals why cross-domain drops translate directly into broken parallax in synthesized views. Figure~\ref{fig:megalith-peers} compares Depth Anything~V2 Small, GoDepthV2, GoDepthV2M, FastDepth, and \(\mu\)PyD-Net on three held-out Megalith-10M photographs (beach, dancers, and close-up flowers) on the \(176 \times 256\) window. Both GoDepthV2 and GoDepthV2M separate the seated figure on the beach, the foreground dancers from the crowd behind them, and the flower petals from the dark stems. FastDepth, trained on indoor rooms, misreads the open sky and water on the beach and breaks up the outdoor crowd into patchy blobs, while \(\mu\)PyD-Net's \(48 \times 48\) output reduces all three scenes to coarse low-frequency mottling unsuitable for view synthesis.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{final-figures/fig06a_megalith_peers.png}
+\caption{Qualitative peer comparison on three held-out Megalith-10M photographs (\emph{Beach}, \emph{Dancers}, and \emph{Flowers}) on the \(176 \times 256\) window. GoDepthV2 and GoDepthV2M isolate foreground figures and botanical structure cleanly across outdoor and macro domains. NYU-trained FastDepth exhibits sky/background artifacts, and \(\mu\)PyD-Net collapses to coarse low-resolution blobs.}
+\label{fig:megalith-peers}
+\end{figure*}
+
+Figure~\ref{fig:sensor-qual} extends the visual comparison across all four sensor benchmarks, placing measured sensor ground truth beside the teacher, GoDepthV2, FastDepth, PyD-Net, and \(\mu\)PyD-Net on the same \(176 \times 256\) window. On NYU, FastDepth matches the smooth room depth closely, while GoDepthV2 preserves sharper furniture outlines. On iBims-1 and Middlebury, GoDepthV2 tracks cabinets, tables, and foreground props with clear boundary contrast. FastDepth softens distant walls, and PyD-Net injects vertical band artifacts when the portrait crop is stretched into its \(512 \times 256\) input. On KITTI, both GoDepthV2 and PyD-Net separate roadside vehicles and trunks from the receding roadway, while FastDepth loses the horizon structure and \(\mu\)PyD-Net blurs out individual cars.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{final-figures/fig06_sensor_qualitative.png}
+\caption{Qualitative comparison across all four evaluation-only sensor datasets (\emph{NYU Depth~v2}, \emph{iBims-1}, \emph{Middlebury 2014}, and \emph{KITTI 2015}) cropped to the \(176 \times 256\) center window. Invalid sensor pixels in the ground-truth column appear dark gray (KITTI LiDAR is sparse); all predictions share the Inferno scale (brighter = nearer). GoDepthV2 maintains consistent object-level structure across indoor, tabletop, and driving domains without training on any sensor dataset.}
+\label{fig:sensor-qual}
+\end{figure*}

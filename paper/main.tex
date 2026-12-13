@@ -1,0 +1,127 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[letterpaper,margin=0.66in,columnsep=0.24in,headheight=13pt]{geometry}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage{subcaption}
+\captionsetup{font=small,labelfont=bf,skip=4pt}
+\usepackage{dblfloatfix}
+\usepackage{placeins}
+\usepackage{morefloats}
+\usepackage{flushend}
+\usepackage{fancyhdr}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{url}
+\usepackage{hyperref}
+\usepackage{cleveref}
+
+% Unified editorial palette
+\definecolor{gdNavy}{HTML}{1B4965}
+\definecolor{gdTeal}{HTML}{2A7B88}
+\definecolor{gdRust}{HTML}{C05621}
+\definecolor{gdGreen}{HTML}{2B6E4E}
+\definecolor{gdGold}{HTML}{B08427}
+\definecolor{gdSlate}{HTML}{64748B}
+\definecolor{gdTintNavy}{HTML}{EEF4F8}
+\definecolor{gdTintTeal}{HTML}{EDF7F7}
+\definecolor{gdTintRust}{HTML}{FDF2EC}
+\definecolor{gdTintSlate}{HTML}{F4F6F8}
+
+% Float layout tuning: prevent single-figure pages while keeping top floats clean
+\renewcommand{\topfraction}{0.88}
+\renewcommand{\dbltopfraction}{0.80}
+\renewcommand{\bottomfraction}{0.45}
+\renewcommand{\textfraction}{0.10}
+\renewcommand{\floatpagefraction}{0.82}
+\renewcommand{\dblfloatpagefraction}{0.82}
+\setcounter{topnumber}{3}
+\setcounter{dbltopnumber}{2}
+\setcounter{totalnumber}{4}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=gdNavy,
+  citecolor=gdNavy,
+  urlcolor=gdNavy,
+  pdftitle={GoDepthV2: Boundary-Preserving Monocular Depth Distillation on a Microcontroller},
+  pdfauthor={Logan Rickert}
+}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\nouppercase{GoDepthV2: Boundary-Preserving Monocular Depth Distillation on a Microcontroller}}
+\fancyhead[R]{\small\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\fancypagestyle{plain}{%
+  \fancyhf{}%
+  \fancyfoot[C]{\small\thepage}%
+  \renewcommand{\headrulewidth}{0pt}%
+}
+
+\setcounter{secnumdepth}{2}
+\emergencystretch=2em
+\setlist{leftmargin=1.15em,itemsep=0.22em,topsep=0.25em}
+
+\makeatletter
+\renewcommand\section{\@startsection{section}{1}{\z@}%
+  {-2.4ex \@plus -0.7ex \@minus -.2ex}%
+  {1.2ex \@plus .15ex}%
+  {\normalfont\large\bfseries\raggedright}}
+\renewcommand\subsection{\@startsection{subsection}{2}{\z@}%
+  {-1.9ex \@plus -0.5ex \@minus -.2ex}%
+  {0.7ex \@plus .1ex}%
+  {\normalfont\normalsize\bfseries\raggedright}}
+\makeatother
+
+\input{numbers.tex}
+
+\begin{document}
+
+\twocolumn[{%
+\begin{center}
+{\LARGE\bfseries GoDepthV2\par}
+\vspace{0.3em}
+{\large Boundary-Preserving Monocular Depth Distillation\\
+on a Microcontroller\par}
+\vspace{0.65em}
+{\normalsize Logan Rickert\par}
+\vspace{0.12em}
+{\normalsize\url{logan@loganrickert.com}\par}
+\vspace{0.12em}
+{\normalsize December 2026\par}
+\vspace{0.18em}
+{\small Code and artifacts: \url{https://github.com/LoganRickert/godepthv2}\par}
+\end{center}
+\vspace{0.3em}
+\begin{quote}
+\small
+\noindent\textbf{Abstract.}
+Monocular depth estimation predicts the relative distance of objects within a scene. Deploying depth estimation models on resource-constrained microcontrollers presents a challenge, as smaller neural networks often struggle to preserve depth differences between foreground objects and their surroundings. This paper introduces GoDepthV2, a lightweight neural network trained through knowledge distillation from Depth Anything V2 Small. A modified training objective emphasizes the magnitude and direction of depth changes at object boundaries, improving foreground separation without substantially increasing computational requirements. Running on an ESP32-S3 with 8~MB of PSRAM, GoDepthV2 produces a depth map in under one second and retains a median of 80.7\% of the teacher model's foreground-to-background parallax separation. Evaluation across four public depth benchmarks shows that GoDepthV2 achieves higher average rank correlation than three existing lightweight depth networks.
+\end{quote}
+\vspace{0.2em}
+}]
+\thispagestyle{plain}
+
+\input{chapters/01_introduction}
+\input{chapters/02_foundations_and_related}
+\input{chapters/04_methods_and_models}
+\input{chapters/05_distillation_results}
+\input{chapters/06_sensor_and_peers}
+\input{chapters/07_board_and_quant}
+\input{chapters/08_limitations_and_conclusion}
+
+\FloatBarrier
+\appendix
+\input{chapters/appendix_details}
+
+\bibliographystyle{plain}
+\bibliography{refs}
+
+\end{document}

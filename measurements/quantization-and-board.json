@@ -1,0 +1,83 @@
+{
+  "hardware": {
+    "soc": "ESP32-S3",
+    "psram_mib": 8.0,
+    "psram_bus": "octal_80mhz",
+    "psram_free_with_v2_mib": 1.22
+  },
+  "v2_stage_profile_summary": {
+    "high_res_stages": ["stem", "s1", "up1", "head"],
+    "high_res_grid": [128, 88],
+    "high_res_time_ms": 326,
+    "high_res_time_share_pct": 36.0,
+    "high_res_macs_m": 77,
+    "high_res_mac_share_pct": 18.0,
+    "stem_ms": 98,
+    "up1_ms": 122,
+    "rgb_quantize_ms": 52,
+    "bilinear_lift_ms": 36,
+    "uxga_end_to_end_decode_s": 2.36,
+    "uxga_end_to_end_infer_s": 0.99
+  },
+  "board_models": [
+    {
+      "name": "GoDepthV1",
+      "size_kb": 215,
+      "macs_m": 111,
+      "single_core_ms": 514.0,
+      "dual_core_ms": null,
+      "curve_mae_fp32": 0.187,
+      "curve_mae_int8": null,
+      "board_parity_mae": 0.004,
+      "status": "superseded"
+    },
+    {
+      "name": "GoDepthV2",
+      "size_kb": 1773,
+      "macs_m": 437,
+      "calibration_windows": 32,
+      "single_core_ms": 894.6,
+      "dual_core_ms": 810.9,
+      "curve_mae_fp32": 0.1035,
+      "curve_mae_int8": 0.1161,
+      "board_parity_mae": 0.020,
+      "board_parity_cosine": 0.998,
+      "status": "released"
+    },
+    {
+      "name": "GoDepthV2M (shift-repair)",
+      "size_kb": 1393,
+      "macs_m": 220,
+      "single_core_ms": 357.7,
+      "dual_core_ms": 328.7,
+      "curve_mae_fp32": 0.1091,
+      "curve_mae_int8": null,
+      "board_parity_mae_range": [0.197, 0.274],
+      "status": "rejected_omitted"
+    },
+    {
+      "name": "GoDepthV2M (4-group split)",
+      "size_kb": 1264,
+      "macs_m": 220,
+      "single_core_ms": 366.8,
+      "dual_core_ms": null,
+      "curve_mae_fp32": 0.1091,
+      "curve_mae_int8": 0.1272,
+      "board_parity_mae_range": [0.00007, 0.0055],
+      "split_widths": [454, 304, 8, 2],
+      "s5b_weight_ratio_before_split": 179,
+      "status": "released"
+    },
+    {
+      "name": "GoDepthV2S (1-ep graph)",
+      "size_kb": 755,
+      "macs_m": 89,
+      "single_core_ms": 161.2,
+      "dual_core_ms": 148.7,
+      "curve_mae_fp32": 0.164,
+      "curve_mae_int8": null,
+      "board_parity_mae": 0.0010,
+      "status": "graph_timing_only"
+    }
+  ]
+}
