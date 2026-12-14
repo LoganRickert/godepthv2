@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from go_realtime_streaming.audio import DEFAULT_VOLUME_DB
+from go_realtime_streaming.pipeline import inference_device
 from go_realtime_streaming.depth import DEFAULT_DEPTH, DEFAULT_EASE
 from go_realtime_streaming.discovery import discover
 from go_realtime_streaming.paths import DEFAULT_CHECKPOINT, MODEL_CHECKPOINTS, MODEL_LABELS, model_for_checkpoint, resolve_checkpoint
@@ -60,7 +61,7 @@ STAT_ROWS = (
     ("send_latency_ms", "Send Latency", "{:.1f} ms"),
     ("audio_packets", "Audio Packets", "{:d}"),
 )
-CUDA_OFF = QColor("#f44747")
+GPU_OFF = QColor("#f44747")
 
 DARK_STYLE = """
 QWidget {
@@ -197,14 +198,15 @@ def missing_media_tools() -> list[str]:
     return [name for name in ("ffmpeg", "ffprobe") if shutil.which(name) is None]
 
 
-def cuda_enabled() -> bool:
-    """Return whether this process can run depth on CUDA."""
+def depth_accelerator() -> str:
+    """Return the depth device label: CUDA, MPS, or Off."""
 
-    try:
-        import torch
-    except ImportError:
-        return False
-    return bool(torch.cuda.is_available())
+    kind = inference_device().type
+    if kind == "cuda":
+        return "CUDA"
+    if kind == "mps":
+        return "MPS"
+    return "Off"
 
 
 def apply_dark_theme(app: QApplication) -> None:
@@ -419,7 +421,7 @@ class StreamWindow(QMainWindow):
         self.loop_box.setChecked(True)
         self.loop_box.toggled.connect(self._loop_changed)
 
-        self.cuda_on = cuda_enabled()
+        self.accelerator = depth_accelerator()
         self.stats_table = QTableWidget(len(STAT_ROWS) + 1, 2)
         self.stats_table.setHorizontalHeaderLabels(["", ""])
         self.stats_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
@@ -524,15 +526,15 @@ class StreamWindow(QMainWindow):
             value_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self.stats_table.setItem(row, 0, name_item)
             self.stats_table.setItem(row, 1, value_item)
-        cuda_label = QTableWidgetItem("CUDA")
-        cuda_value = QTableWidgetItem("On" if self.cuda_on else "Off")
-        cuda_value.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        if not self.cuda_on:
-            brush = QBrush(CUDA_OFF)
-            cuda_label.setForeground(brush)
-            cuda_value.setForeground(brush)
-        self.stats_table.setItem(len(STAT_ROWS), 0, cuda_label)
-        self.stats_table.setItem(len(STAT_ROWS), 1, cuda_value)
+        gpu_label = QTableWidgetItem("GPU")
+        gpu_value = QTableWidgetItem(self.accelerator)
+        gpu_value.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        if self.accelerator == "Off":
+            brush = QBrush(GPU_OFF)
+            gpu_label.setForeground(brush)
+            gpu_value.setForeground(brush)
+        self.stats_table.setItem(len(STAT_ROWS), 0, gpu_label)
+        self.stats_table.setItem(len(STAT_ROWS), 1, gpu_value)
 
     def _offset_changed(self, value: int) -> None:
         centered = self.travel == 0 or value == self.travel // 2
@@ -921,7 +923,10 @@ class StreamWindow(QMainWindow):
             self._sync_send_button()
             self.status.showMessage("Waiting...")
             return
-        if message and self.send_button.text() == STOP_LABEL:
+        audio_problem = str(stats.get("audio_error") or "").strip()
+        if audio_problem and self.send_button.text() == STOP_LABEL:
+            self.status.showMessage(audio_problem)
+        elif message and self.send_button.text() == STOP_LABEL:
             self.status.showMessage(message)
 
     def _retire_worker(self) -> None:

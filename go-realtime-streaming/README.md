@@ -56,7 +56,7 @@ If PowerShell blocks `Activate.ps1`, run the same commands with `.venv\Scripts\p
 
 The host also needs `ffmpeg` and `ffprobe` on `PATH`. The window checks for them at startup and stops with a message if either one is missing. A plain `pip install torch` on Windows installs the CPU build.
 
-PyTorch uses that GPU when it can see one. The weave path needs a working OpenGL context through `moderngl`.
+Depth uses CUDA when that GPU is present, and Apple MPS on a Mac. The stats table shows `CUDA`, `MPS`, or `Off`. The weave path stays on OpenGL through `moderngl`.
 
 Optional splat acceleration:
 
@@ -137,6 +137,8 @@ sh /LKG/realtime-streaming/stop_listener.sh
 ```
 
 The listener waits. It does not take the panel until a video connection arrives. `go/config.json` holds the listen ports and the audio device, so those values can be changed from the SD card or USB stick. Playback opens the USB 3.5 mm adapter when that card is present. When the adapter is unplugged, playback opens the HDMI headphone output.
+
+The host sends the first audio track this ffmpeg can decode, as 48 kHz stereo. An iPhone clip whose first track is Apple spatial audio (APAC) uses the stereo AAC track in the same file. If none of the tracks can be decoded, the status bar names those codecs and the picture still streams.
 
 ## Calibration
 
@@ -221,7 +223,7 @@ A table under the live controls shows the stream statistics and keeps the last v
 - JPEG Quality and mean JPEG Size in KB
 - Send Latency
 - Audio Packets
-- CUDA on or off. Off is shown in red.
+- GPU device: `CUDA`, `MPS`, or `Off`. Off is shown in red.
 
 Connection and discovery errors appear in the status bar. The window stays open.
 

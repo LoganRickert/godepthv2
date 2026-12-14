@@ -24,6 +24,17 @@ if HAS_NUMBA:
 _TILES = None
 
 
+def inference_device() -> torch.device:
+    """Prefer CUDA, then Apple MPS, then the CPU."""
+
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    mps = getattr(torch.backends, "mps", None)
+    if mps is not None and mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
 def _tiles(height: int) -> np.ndarray:
     """Reuse one tile buffer for the 66 central crops."""
 
@@ -83,7 +94,7 @@ class StreamPipeline:
         self.ease = ease
         self.zoom = zoom
         cv2.setNumThreads(1)
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = inference_device()
         model, _kind, _meta = load_checkpoint(checkpoint, arch="v2", map_location="cpu")
         model.to(self.device)
         self.depth_fn = FastDepth(model, self.device)

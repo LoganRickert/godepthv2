@@ -386,6 +386,8 @@ def stream_clip(
         stats["send_latency_ms"] = (sum(send_samples) / len(send_samples)) if send_samples else 0.0
         if receiver.get("audio_packets") is not None:
             stats["receiver_audio_packets"] = int(receiver.get("audio_packets") or 0)
+        if audio_error["text"]:
+            stats["audio_error"] = audio_error["text"]
         if message:
             stats["message"] = message
         if on_stats is not None:
@@ -402,6 +404,8 @@ def stream_clip(
         while not stop.is_set():
             stream = PrefetchStream(PacedStream(video_path, int(info["width"]), int(info["height"]), FPS))
             audio = AudioPipe(video_path)
+            if audio.error:
+                audio_error["text"] = audio.error
             stop_audio.clear()
             clock[0] = time.perf_counter()
             audio_thread = threading.Thread(target=audio_loop, name="audio-send", daemon=True)
