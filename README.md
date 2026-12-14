@@ -66,6 +66,7 @@ The remaining figures are the ones from the paper. Brighter depth is nearer unle
 - `GoDepthV2 - Boundary-Preserving Monocular Depth Distillation on a Microcontroller.pdf` — Compiled paper PDF at the repository root.
 - `paper/` — LaTeX manuscript sources (`main.tex`), finished figures (`final-figures/`), bibliography (`refs.bib`), and compiled `main.pdf`.
 - `measurements/` — Summaries and JSON tables for the paper's experiments and for the supplementary host-to-display streaming measurements.
+- `go-realtime-streaming/` — Host CLI and GUI that stream GoDepthV2 holograms to a Looking Glass Go, plus the waiting Go listener and upload/start/stop scripts. See [`go-realtime-streaming/README.md`](go-realtime-streaming/README.md).
 - `tests/` — Automated checks covering repository hygiene, weight loading and parity, display packet serialization, and build verification.
 
 ## Quick Start

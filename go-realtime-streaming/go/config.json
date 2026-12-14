@@ -1,0 +1,7 @@
+{
+  "bind": "0.0.0.0",
+  "video_port": 8766,
+  "audio_port": 8767,
+  "status_port": 8768,
+  "audio_device": "hw:2,0"
+}

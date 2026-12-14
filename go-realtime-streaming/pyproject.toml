@@ -1,0 +1,37 @@
+[project]
+name = "go-realtime-streaming"
+version = "1.0.0"
+description = "Host streamer and Looking Glass Go listener for GoDepthV2 realtime playback."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.11"
+authors = [{ name = "Logan Rickert" }]
+dependencies = [
+    "numpy>=1.24",
+    "opencv-python>=4.8",
+    "torch>=2.1",
+    "moderngl>=5.8",
+    "PySide6>=6.6",
+]
+
+[project.optional-dependencies]
+fast = [
+    "numba>=0.59",
+]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+go-realtime-streaming = "go_realtime_streaming.cli:main"
+go-realtime-streaming-gui = "go_realtime_streaming.gui:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["server"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
