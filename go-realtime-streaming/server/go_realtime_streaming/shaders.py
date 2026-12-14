@@ -75,6 +75,6 @@ void main() {
         }
         samples[channel] = sample_view(uv, view * tile.z);
     }
-    fragColor = vec4(samples[ri].r, samples[1].g, samples[bi].b, 1.0);
+    fragColor = vec4(samples[bi].b, samples[1].g, samples[ri].r, 1.0);
 }
 """

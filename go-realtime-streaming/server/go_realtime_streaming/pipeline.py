@@ -9,7 +9,7 @@ import numpy as np
 import torch
 
 from godepthv2.closer import FastDepth
-from godepthv2.cy_fast import crop_holes, crop_plain
+from godepthv2.cy_fast import crop_plain
 from godepthv2.fast_views import BETAS, HAS_NUMBA, _workspace
 from godepthv2.geometry import INPUT_H, INPUT_W, MARGIN, TILE_W, VIEW_COUNT
 from godepthv2.preview import _splat_view
@@ -22,6 +22,7 @@ if HAS_NUMBA:
     from godepthv2.fast_views import _render_wide
 
 _TILES = None
+_BLEND = None
 
 
 def inference_device() -> torch.device:
@@ -44,35 +45,43 @@ def _tiles(height: int) -> np.ndarray:
     return _TILES
 
 
-def render_views_from_disparity(color: np.ndarray, disparity: np.ndarray) -> list[np.ndarray]:
+def _blend(height: int, width: int) -> np.ndarray:
+    """Reuse one hole-blend buffer for the wide splat canvases."""
+
+    global _BLEND
+    if _BLEND is None or _BLEND.shape != (height, width, 3):
+        _BLEND = np.empty((height, width, 3), np.uint8)
+    return _BLEND
+
+
+def render_views_from_disparity(color: np.ndarray, disparity: np.ndarray) -> np.ndarray:
     """Splat 66 views from an already shaped disparity map."""
 
-    if not HAS_NUMBA:
-        order = np.argsort(disparity, axis=1)
-        views = []
-        x0 = MARGIN
-        x1 = MARGIN + TILE_W
-        for beta in BETAS:
-            wide = _splat_view(color, disparity, order, float(beta))
-            views.append(wide[:, x0:x1])
-        return views
-    order = np.argsort(disparity, axis=1)
     height, width = disparity.shape
-    canvases, holes, hole_flags, _tiles_unused = _workspace(height, width)
-    _render_wide(color, disparity, order, BETAS, canvases, holes, hole_flags)
     tiles = _tiles(height)
     x0 = MARGIN
-    views = []
+    if not HAS_NUMBA:
+        order = np.argsort(disparity, axis=1)
+        x1 = MARGIN + TILE_W
+        for index, beta in enumerate(BETAS):
+            wide = _splat_view(color, disparity, order, float(beta))
+            tiles[index] = wide[:, x0:x1]
+        return tiles
+    order = np.argsort(disparity, axis=1)
+    canvases, holes, hole_flags, _tiles_unused, depth_maps, known_maps = _workspace(height, width)
+    _render_wide(color, disparity, order, BETAS, canvases, holes, hole_flags, depth_maps, known_maps)
+    blend = _blend(height, width)
     for index in range(VIEW_COUNT):
         wide = canvases[index]
         tile = tiles[index]
         if hole_flags[index]:
             softened = cv2.GaussianBlur(wide, (5, 1), 0)
-            crop_holes(wide, softened, holes[index], tile, x0)
+            np.copyto(blend, wide)
+            cv2.copyTo(softened, holes[index], blend)
+            crop_plain(blend, tile, x0)
         else:
             crop_plain(wide, tile, x0)
-        views.append(tile)
-    return views
+    return tiles
 
 
 class StreamPipeline:
@@ -128,9 +137,13 @@ class StreamPipeline:
         window = extract_window(frame, self.offset_x, self.zoom)
         nearer = self.depth_fn(window)
         disparity = shape_stream_disparity(nearer, focus=self.focus, depth=self.depth, ease=self.ease)
-        views = render_views_from_disparity(window, disparity)
-        layers = small_layers(views)
+        layers = small_layers(render_views_from_disparity(window, disparity))
         return self.weaver.weave_layers(layers)
+
+    def release_woven(self, woven: np.ndarray | None) -> None:
+        """Return a weave buffer after the encoder is done with it."""
+
+        self.weaver.release(woven)
 
     def close(self) -> None:
         """Release the weave context."""

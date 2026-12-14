@@ -62,10 +62,9 @@ def read_packet(stream: io.BufferedIOBase | io.RawIOBase) -> Packet | None:
     return Packet(kind=kind, index=index, media_ms=media_ms, payload=payload)
 
 
-def encode_jpeg_420(rgb: np.ndarray, quality: int) -> bytes:
-    """Encode an RGB weave as a 4:2:0 JPEG at the requested quality."""
+def encode_jpeg_420(bgr: np.ndarray, quality: int) -> bytes:
+    """Encode a BGR weave as a 4:2:0 JPEG at the requested quality."""
 
-    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
     ok, blob = cv2.imencode(
         ".jpg",
         bgr,

@@ -44,8 +44,8 @@ def render_views(color: np.ndarray, nearer: np.ndarray) -> list[np.ndarray]:
     disparity = shape_disparity(nearer)
     order = np.argsort(disparity, axis=1)
     height, width = disparity.shape
-    canvases, holes, hole_flags, _tiles_unused = _workspace(height, width)
-    _render_wide(color, disparity, order, BETAS, canvases, holes, hole_flags)
+    canvases, holes, hole_flags, _tiles_unused, depth_maps, known_maps = _workspace(height, width)
+    _render_wide(color, disparity, order, BETAS, canvases, holes, hole_flags, depth_maps, known_maps)
     tiles = _tiles(height)
     blend = _blend(height, width)
     x0 = MARGIN

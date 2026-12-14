@@ -11,7 +11,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from go_realtime_streaming.audio import DEFAULT_VOLUME_DB, AudioPipe, apply_gain
+from go_realtime_streaming.audio import (
+    DEFAULT_VOLUME_DB,
+    AudioPipe,
+    apply_gain,
+    audio_chunk_late,
+    audio_media_offset_ms,
+)
 from go_realtime_streaming.calibration import load_calibration, weave_uniforms
 from go_realtime_streaming.depth import DEFAULT_DEPTH, DEFAULT_EASE
 from go_realtime_streaming.paths import DEFAULT_CHECKPOINT
@@ -231,6 +237,39 @@ def wait_for_listener(
     raise StreamError("The Go is still finishing the previous stream.")
 
 
+class StatusPoller:
+    """Keep the latest Go status snapshot on a background thread."""
+
+    def __init__(self, host: str, port: int = STATUS_PORT, interval_s: float = 0.25) -> None:
+        self.host = host
+        self.port = port
+        self.interval_s = interval_s
+        self._lock = threading.Lock()
+        self._latest: dict = {}
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="status-poll", daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            payload = read_receiver_status(self.host, self.port)
+            with self._lock:
+                self._latest = payload
+            self._stop.wait(self.interval_s)
+
+    def snapshot(self) -> dict:
+        """Return the most recently received status payload."""
+
+        with self._lock:
+            return dict(self._latest)
+
+    def close(self) -> None:
+        """Stop the poller thread."""
+
+        self._stop.set()
+        self._thread.join(timeout=1)
+
+
 def read_receiver_status(host: str, port: int = STATUS_PORT, timeout: float = 0.4) -> dict:
     """Ask the Go listener for painted FPS and audio packet counts."""
 
@@ -319,18 +358,27 @@ def stream_clip(
     def audio_loop() -> None:
         index = 0
         origin = clock[0]
+        offset_ms = audio_media_offset_ms(float(info.get("start_s") or 0.0), float(getattr(audio, "start_s", 0.0) or 0.0))
         try:
             while not stop_audio.is_set() and not stop.is_set():
                 blob = audio.read()
                 if blob is None:
                     break
-                due = index * AUDIO_CHUNK_MS / 1000.0
-                delay = due - (time.perf_counter() - origin)
+                media_ms = int(index * AUDIO_CHUNK_MS) + offset_ms
+                if media_ms < 0:
+                    index += 1
+                    continue
+                due = media_ms / 1000.0
+                now = time.perf_counter() - origin
+                if audio_chunk_late(media_ms, now * 1000.0):
+                    index += 1
+                    continue
+                delay = due - now
                 if delay > 0:
                     time.sleep(delay)
                 assert audio_sender is not None
                 _offset_x, _focus, _depth, _ease, volume_db, _zoom = options.read_live()
-                audio_sender.send(TYPE_AUDIO, index, int(index * AUDIO_CHUNK_MS), apply_gain(blob, volume_db))
+                audio_sender.send(TYPE_AUDIO, index, media_ms, apply_gain(blob, volume_db))
                 stats["audio_packets"] += 1
                 index += 1
         except Exception as exc:  # noqa: BLE001 - the caller reports the audio error
@@ -344,16 +392,19 @@ def stream_clip(
                 send_q.put(halt)
                 break
             index, media_ms, woven = item
-            controller.set_min(options.quality_floor())
-            quality_value = controller.current()
-            blob = encode_jpeg_420(woven, quality_value)
-            jpeg_sizes.append(len(blob))
-            controller.after_encode(len(blob))
             try:
-                send_q.put_nowait((index, media_ms, blob))
-            except queue.Full:
-                stats["frames_dropped"] += 1
-            controller.note_queues(encode_q.qsize(), send_q.qsize())
+                controller.set_min(options.quality_floor())
+                quality_value = controller.current()
+                blob = encode_jpeg_420(woven, quality_value)
+                jpeg_sizes.append(len(blob))
+                controller.after_encode(len(blob))
+                try:
+                    send_q.put_nowait((index, media_ms, blob))
+                except queue.Full:
+                    stats["frames_dropped"] += 1
+                controller.note_queues(encode_q.qsize(), send_q.qsize())
+            finally:
+                pipeline.release_woven(woven)
 
     def send_worker() -> None:
         while True:
@@ -370,13 +421,15 @@ def stream_clip(
     encoder = None
     sender_thread = None
     audio_thread = None
+    status_poller = None
     wall_start = time.perf_counter()
     sender_rate = RateWindow()
     painted_rate = RateWindow()
+    status_poller = StatusPoller(options.host, options.status_port)
 
     def publish(message: str = "") -> None:
         now = time.perf_counter()
-        receiver = read_receiver_status(options.host, options.status_port)
+        receiver = status_poller.snapshot()
         stats["sender_fps"] = sender_rate.update(now, int(stats["frames_sent"]))
         painted = receiver.get("painted")
         if painted is not None:
@@ -415,30 +468,34 @@ def stream_clip(
                 frame = stream.read()
                 if frame is None:
                     break
-                media_s = loop_index / FPS
-                now = time.perf_counter() - clock[0]
-                if now < media_s:
-                    time.sleep(media_s - now)
+                try:
+                    media_s = loop_index / FPS
                     now = time.perf_counter() - clock[0]
-                if now > media_s + (1.0 / FPS):
-                    stats["frames_skipped"] += 1
+                    if now < media_s:
+                        time.sleep(media_s - now)
+                        now = time.perf_counter() - clock[0]
+                    if now > media_s + (1.0 / FPS):
+                        stats["frames_skipped"] += 1
+                        frame_index += 1
+                        loop_index += 1
+                        continue
+                    offset_x, focus, depth, ease, _volume_db, zoom = options.read_live()
+                    pipeline.set_controls(offset_x=offset_x, focus=focus, depth=depth, ease=ease, zoom=zoom)
+                    woven = pipeline.render(frame)
+                    try:
+                        encode_q.put_nowait((frame_index, int(media_s * 1000), woven))
+                    except queue.Full:
+                        pipeline.release_woven(woven)
+                        stats["frames_dropped"] += 1
+                    controller.note_queues(encode_q.qsize(), send_q.qsize())
+                    elapsed = time.perf_counter() - wall_start
+                    if elapsed - last_stats >= 0.25:
+                        publish("streaming")
+                        last_stats = elapsed
                     frame_index += 1
                     loop_index += 1
-                    continue
-                offset_x, focus, depth, ease, _volume_db, zoom = options.read_live()
-                pipeline.set_controls(offset_x=offset_x, focus=focus, depth=depth, ease=ease, zoom=zoom)
-                woven = pipeline.render(frame)
-                try:
-                    encode_q.put_nowait((frame_index, int(media_s * 1000), woven))
-                except queue.Full:
-                    stats["frames_dropped"] += 1
-                controller.note_queues(encode_q.qsize(), send_q.qsize())
-                elapsed = time.perf_counter() - wall_start
-                if elapsed - last_stats >= 0.25:
-                    publish("streaming")
-                    last_stats = elapsed
-                frame_index += 1
-                loop_index += 1
+                finally:
+                    stream.release(frame)
             stop_audio.set()
             if stream is not None:
                 stream.close()
@@ -475,6 +532,8 @@ def stream_clip(
         sender.close()
         audio_sender.close()
         pipeline.close()
+        if status_poller is not None:
+            status_poller.close()
     if audio_error["text"]:
         stats["audio_error"] = audio_error["text"]
     return stats

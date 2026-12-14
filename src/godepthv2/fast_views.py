@@ -92,24 +92,27 @@ if HAS_NUMBA:
         return any_hole
 
     @njit(cache=True, parallel=True)
-    def _render_wide(color, disparity, order, betas, canvases, holes, hole_flags):
-        height, width = disparity.shape
+    def _render_wide(color, disparity, order, betas, canvases, holes, hole_flags, depth_maps, known_maps):
         for view in prange(betas.shape[0]):
             canvas = canvases[view]
-            depth_at = np.empty((height, width), np.float32)
-            known = np.zeros((height, width), np.uint8)
+            depth_at = depth_maps[view]
+            known = known_maps[view]
             _splat_one(color, disparity, order, betas[view], canvas, depth_at, known)
             hole_flags[view] = _fill_nearest(canvas, depth_at, known, holes[view])
 
 
-def _workspace(height: int, width: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def _workspace(
+    height: int, width: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     global _WORK
     if _WORK is None or _WORK[0].shape[1:] != (height, width, 3):
         canvases = np.zeros((VIEW_COUNT, height, width, 3), np.uint8)
         holes = np.zeros((VIEW_COUNT, height, width), np.uint8)
         hole_flags = np.zeros(VIEW_COUNT, np.uint8)
         tiles = np.zeros((VIEW_COUNT, height, TILE_W, 3), np.uint8)
-        _WORK = (canvases, holes, hole_flags, tiles)
+        depth_maps = np.empty((VIEW_COUNT, height, width), np.float32)
+        known_maps = np.zeros((VIEW_COUNT, height, width), np.uint8)
+        _WORK = (canvases, holes, hole_flags, tiles, depth_maps, known_maps)
     return _WORK
 
 
@@ -127,8 +130,8 @@ def render_views(color: np.ndarray, nearer: np.ndarray) -> list[np.ndarray]:
     disparity = shape_disparity(nearer)
     order = np.argsort(disparity, axis=1)
     height, width = disparity.shape
-    canvases, holes, hole_flags, tiles = _workspace(height, width)
-    _render_wide(color, disparity, order, BETAS, canvases, holes, hole_flags)
+    canvases, holes, hole_flags, tiles, depth_maps, known_maps = _workspace(height, width)
+    _render_wide(color, disparity, order, BETAS, canvases, holes, hole_flags, depth_maps, known_maps)
     views = []
     x0 = MARGIN
     x1 = MARGIN + TILE_W

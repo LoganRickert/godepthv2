@@ -32,8 +32,12 @@ AUDIO_RATE = 48000
 AUDIO_CHANNELS = 2
 AUDIO_BUFFER_US = 200000
 AUDIO_PERIOD_US = 40000
-AUDIO_START_US = 80000
-AUDIO_PREROLL_MS = AUDIO_START_US // 1000
+AUDIO_START_US = AUDIO_BUFFER_US
+AUDIO_CHUNK_MS = 40
+AUDIO_LATENCY_MS = AUDIO_BUFFER_US // 1000
+AUDIO_PREROLL_MS = AUDIO_LATENCY_MS
+AUDIO_SLACK_MS = AUDIO_CHUNK_MS
+AUDIO_LOOP_AHEAD_MS = 500
 HOLD_SECONDS = 30.0
 WORKERS = display.WORKERS
 SLOTS = display.SLOTS
@@ -188,8 +192,7 @@ def note_painted(media_ms: int) -> None:
 
     global PLAYBACK_MS
     with PLAYBACK_LOCK:
-        if media_ms > PLAYBACK_MS:
-            PLAYBACK_MS = media_ms
+        PLAYBACK_MS = int(media_ms)
 
 
 def playback_ms() -> int:
@@ -199,20 +202,43 @@ def playback_ms() -> int:
         return PLAYBACK_MS
 
 
-def audio_action(chunk_ms: int, painted_ms: int, started: bool, preroll_ms: int = AUDIO_PREROLL_MS) -> str:
+def audio_target_ms(painted_ms: int, latency_ms: int = AUDIO_LATENCY_MS) -> int:
+    """Return the media time that should be written so heard audio matches the picture."""
+
+    return int(painted_ms) + int(latency_ms)
+
+
+def audio_looped(painted_ms: int, last_painted_ms: int) -> bool:
+    """Return whether the painted media time jumped backward for a loop or seek."""
+
+    return last_painted_ms >= 0 and painted_ms >= 0 and painted_ms < last_painted_ms
+
+
+def audio_action(
+    chunk_ms: int,
+    painted_ms: int,
+    started: bool,
+    preroll_ms: int = AUDIO_PREROLL_MS,
+    latency_ms: int = AUDIO_LATENCY_MS,
+    slack_ms: int = AUDIO_SLACK_MS,
+    chunk_ms_len: int = AUDIO_CHUNK_MS,
+) -> str:
     """Decide whether one audio chunk should wait, play, or be dropped.
 
-    Nothing plays before the first frame. Chunks from before that frame are
-    dropped once, using the ``aplay`` preroll so the first sample heard matches
-    the picture. After that, every later chunk plays immediately.
+    Nothing plays before the first frame. After that, audio follows the painted
+    media clock for the whole stream. Chunks more than one chunk behind the
+    picture are dropped. Chunks more than one chunk ahead are held. The aplay
+    buffer delay is added so the sample that reaches the speaker matches the
+    frame on the panel, not the sample just written.
     """
 
     if painted_ms < 0:
         return "wait"
-    if started:
-        return "play"
-    if chunk_ms + preroll_ms < painted_ms:
+    target = audio_target_ms(painted_ms, latency_ms if started else preroll_ms)
+    if chunk_ms + chunk_ms_len < target - slack_ms:
         return "drop"
+    if chunk_ms > target + slack_ms:
+        return "wait"
     return "play"
 
 
@@ -235,8 +261,37 @@ def play_audio(audio_q: queue.Queue, device: str, report: dict) -> None:
     played = 0
     started = False
     pending = None
+    last_painted = -1
+    realigning = False
+
+    def stop_aplay() -> None:
+        nonlocal player
+        if player is None:
+            return
+        if player.poll() is None:
+            if player.stdin is not None:
+                try:
+                    player.stdin.close()
+                except OSError:
+                    pass
+            player.terminate()
+            try:
+                player.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                player.kill()
+        player = None
+
     try:
         while True:
+            painted = playback_ms()
+            if audio_looped(painted, last_painted):
+                started = False
+                realigning = True
+                stop_aplay()
+                if pending is not None and pending[0] > painted + AUDIO_LOOP_AHEAD_MS:
+                    report["audio_dropped"] = int(report.get("audio_dropped") or 0) + 1
+                    pending = None
+            last_painted = painted
             if pending is None:
                 try:
                     pending = audio_q.get(timeout=0.05)
@@ -247,7 +302,11 @@ def play_audio(audio_q: queue.Queue, device: str, report: dict) -> None:
             if pending is None:
                 break
             media_ms, payload = pending
-            action = audio_action(int(media_ms), playback_ms(), started)
+            if realigning and media_ms > painted + AUDIO_LOOP_AHEAD_MS:
+                report["audio_dropped"] = int(report.get("audio_dropped") or 0) + 1
+                pending = None
+                continue
+            action = audio_action(int(media_ms), painted, started)
             if action == "wait":
                 if STOP.is_set():
                     return
@@ -258,6 +317,7 @@ def play_audio(audio_q: queue.Queue, device: str, report: dict) -> None:
                 report["audio_dropped"] = int(report.get("audio_dropped") or 0) + 1
                 continue
             started = True
+            realigning = False
             if player is None:
                 print("audio", device, flush=True)
                 player = subprocess.Popen(

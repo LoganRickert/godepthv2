@@ -26,7 +26,7 @@ def probe_video(path: Path) -> dict:
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=codec_name,width,height,pix_fmt,r_frame_rate,avg_frame_rate,nb_frames:stream_side_data=rotation",
+            "stream=codec_name,width,height,pix_fmt,r_frame_rate,avg_frame_rate,nb_frames,start_time:stream_side_data=rotation",
             "-show_entries",
             "format=duration,size",
             "-of",
@@ -48,12 +48,20 @@ def probe_video(path: Path) -> dict:
     duration = 0.0
     if payload.get("format") and payload["format"].get("duration"):
         duration = float(payload["format"]["duration"])
+    start_s = 0.0
+    raw_start = stream.get("start_time")
+    if raw_start not in (None, "N/A", ""):
+        try:
+            start_s = float(raw_start)
+        except (TypeError, ValueError):
+            start_s = 0.0
     return {
         "path": str(path),
         "width": width,
         "height": height,
         "rotation": rotation,
         "duration_s": duration,
+        "start_s": start_s,
     }
 
 
@@ -172,6 +180,8 @@ class PacedStream:
         self.width = width
         self.height = height
         self.frame_bytes = width * height * 3
+        self._pool = [np.empty((height, width, 3), np.uint8) for _ in range(6)]
+        self._free = list(self._pool)
         self.proc = subprocess.Popen(
             [
                 "ffmpeg",
@@ -197,15 +207,35 @@ class PacedStream:
         """Return the next RGB frame, or None at the end of the clip."""
 
         assert self.proc.stdout is not None
-        blob = self.proc.stdout.read(self.frame_bytes)
-        if not blob:
-            return None
-        if len(blob) != self.frame_bytes:
-            err = b""
-            if self.proc.stderr is not None:
-                err = self.proc.stderr.read()
-            raise RuntimeError(f"short frame {len(blob)} of {self.frame_bytes}: {err.decode(errors='replace')}")
-        return np.frombuffer(blob, dtype=np.uint8).reshape(self.height, self.width, 3).copy()
+        if self._free:
+            frame = self._free.pop()
+        else:
+            frame = np.empty((self.height, self.width, 3), np.uint8)
+            self._pool.append(frame)
+        view = memoryview(frame).cast("B")
+        got = 0
+        while got < self.frame_bytes:
+            n = self.proc.stdout.readinto(view[got:])
+            if not n:
+                self.release(frame)
+                if got == 0:
+                    return None
+                err = b""
+                if self.proc.stderr is not None:
+                    err = self.proc.stderr.read()
+                raise RuntimeError(
+                    f"short frame {got} of {self.frame_bytes}: {err.decode(errors='replace')}"
+                )
+            got += n
+        return frame
+
+    def release(self, frame: np.ndarray | None) -> None:
+        """Return a decoded frame buffer to the pool after the consumer is done."""
+
+        if frame is None:
+            return
+        if any(frame is buf for buf in self._pool) and all(frame is not held for held in self._free):
+            self._free.append(frame)
 
     def close(self) -> None:
         """Stop ffmpeg and close the decode pipes."""
@@ -256,6 +286,11 @@ class PrefetchStream:
         if self.error is not None:
             raise self.error
         return frame
+
+    def release(self, frame) -> None:
+        """Return a consumed frame buffer to the decoder pool."""
+
+        self.stream.release(frame)
 
     def close(self) -> None:
         """Stop the decoder and wait for the prefetch thread."""

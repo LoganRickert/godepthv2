@@ -52,6 +52,30 @@ def choose_audio_stream(streams: list[dict], decoders: set[str]) -> int | None:
     return None
 
 
+def stream_start_s(stream: dict) -> float:
+    """Return a stream start time in seconds, or 0 when the container omits it."""
+
+    raw = stream.get("start_time")
+    if raw in (None, "N/A", ""):
+        return 0.0
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def audio_media_offset_ms(video_start_s: float, audio_start_s: float) -> int:
+    """Return audio media time minus video media time at the shared origin."""
+
+    return int(round((float(audio_start_s) - float(video_start_s)) * 1000.0))
+
+
+def audio_chunk_late(chunk_ms: int, now_ms: float, slack_ms: int = AUDIO_CHUNK_MS) -> bool:
+    """Return whether a chunk is more than one chunk behind the shared media clock."""
+
+    return float(now_ms) > float(chunk_ms) + float(slack_ms)
+
+
 def probe_audio_streams(path: Path) -> list[dict]:
     """List audio tracks as ffprobe reports them."""
 
@@ -63,7 +87,7 @@ def probe_audio_streams(path: Path) -> list[dict]:
             "-select_streams",
             "a",
             "-show_entries",
-            "stream=index,codec_name",
+            "stream=index,codec_name,start_time",
             "-of",
             "json",
             str(path),
@@ -91,8 +115,14 @@ class AudioPipe:
         self.error = ""
         self.proc: subprocess.Popen | None = None
         self.chunk = int(AUDIO_RATE * AUDIO_CHANNELS * 2 * AUDIO_CHUNK_MS / 1000)
+        self.start_s = 0.0
         streams = probe_audio_streams(path)
         chosen = choose_audio_stream(streams, ffmpeg_decoder_names()) if streams else None
+        if chosen is not None:
+            for stream in streams:
+                if int(stream.get("index") or -1) == chosen:
+                    self.start_s = stream_start_s(stream)
+                    break
         if streams and chosen is None:
             codecs = ", ".join(str(stream.get("codec_name") or "unknown") for stream in streams)
             self.error = f"no decodable audio track ({codecs})"

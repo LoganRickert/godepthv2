@@ -6,7 +6,7 @@ import sys
 
 import numpy as np
 
-from godepthv2.cy_fast import flip_woven
+from godepthv2.cy_fast import flip_readback
 from go_realtime_streaming.shaders import ARRAY_SHADER, VERTEX_SHADER
 
 
@@ -46,13 +46,25 @@ def set_array_uniforms(program, uniforms: dict) -> None:
     program["subpixelCells"].write(np.asarray(uniforms["subpixelCells"], dtype="f4").tobytes())
 
 
-def small_layers(views: list[np.ndarray]) -> np.ndarray:
-    """Flip each original 140×256 view vertically for the texture array."""
+_LAYERS = None
 
-    layers = np.empty((len(views), views[0].shape[0], views[0].shape[1], 3), np.uint8)
-    for index, view in enumerate(views):
-        layers[index] = np.flipud(view)
-    return layers
+
+def small_layers(views: list[np.ndarray] | np.ndarray) -> np.ndarray:
+    """Flip each original 140×256 view vertically into a reused texture-array buffer."""
+
+    global _LAYERS
+    packed = views if isinstance(views, np.ndarray) else None
+    count = packed.shape[0] if packed is not None else len(views)
+    height = packed.shape[1] if packed is not None else views[0].shape[0]
+    width = packed.shape[2] if packed is not None else views[0].shape[1]
+    if _LAYERS is None or _LAYERS.shape != (count, height, width, 3):
+        _LAYERS = np.empty((count, height, width, 3), np.uint8)
+    if packed is not None:
+        _LAYERS[:] = packed[:, ::-1]
+    else:
+        for index, view in enumerate(views):
+            _LAYERS[index] = np.flipud(view)
+    return _LAYERS
 
 
 class ArrayWeaver:
@@ -74,6 +86,8 @@ class ArrayWeaver:
         vertices = self.context.buffer(np.array([0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1], dtype="f4"))
         self.quad = self.context.vertex_array(self.program, [(vertices, "2f", "a_position")])
         self.texture = None
+        self._pool = [np.empty((screen_h, screen_w, 3), np.uint8) for _ in range(6)]
+        self._free = list(self._pool)
 
     def _ensure(self, width: int, height: int, depth: int) -> None:
         if self.texture is None or self.texture.size != (width, height, depth) or self.texture.components != 3:
@@ -85,18 +99,33 @@ class ArrayWeaver:
             self.texture.repeat_y = False
 
     def weave_layers(self, layers: np.ndarray) -> np.ndarray:
-        """Upload the flipped views, sample the array, and return a top-origin RGB weave."""
+        """Upload the flipped views, sample the array, and return a top-origin BGR weave."""
 
         depth, height, width = layers.shape[0], layers.shape[1], layers.shape[2]
         self._ensure(width, height, depth)
         packed = layers if layers.flags["C_CONTIGUOUS"] else np.ascontiguousarray(layers)
-        self.texture.write(packed.tobytes())
+        self.texture.write(packed)
         self.framebuffer.use()
         self.context.viewport = (0, 0, self.screen_w, self.screen_h)
         self.texture.use(0)
         self.quad.render(self.moderngl.TRIANGLES)
         raw = self.framebuffer.read(components=3, alignment=1)
-        return flip_woven(raw, self.screen_h, self.screen_w).copy()
+        if self._free:
+            dst = self._free.pop()
+        else:
+            dst = np.empty((self.screen_h, self.screen_w, 3), np.uint8)
+            self._pool.append(dst)
+        src = np.frombuffer(raw, dtype=np.uint8).reshape(self.screen_h, self.screen_w, 3)
+        flip_readback(src, dst)
+        return dst
+
+    def release(self, woven: np.ndarray | None) -> None:
+        """Return a weave buffer after JPEG encode has finished with it."""
+
+        if woven is None:
+            return
+        if any(woven is buf for buf in self._pool) and all(woven is not held for held in self._free):
+            self._free.append(woven)
 
     def close(self) -> None:
         """Release the OpenGL context."""
