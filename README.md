@@ -6,9 +6,11 @@ Monocular depth estimation predicts the relative distance of objects within a sc
 
 **Paper:** [GoDepthV2: Boundary-Preserving Monocular Depth Distillation on a Microcontroller (PDF)](GoDepthV2%20-%20Boundary-Preserving%20Monocular%20Depth%20Distillation%20on%20a%20Microcontroller.pdf)
 
-![A held-out street photograph beside Depth Anything V2 Small and GoDepthV2 depth maps. Brighter is nearer.](paper/final-figures/fig00_teaser.png)
+**Blog Post:** [Teaching a Microcontroller to See in 3D](https://medium.com/@loganrickert/teaching-a-microcontroller-to-see-in-3d-af0f70a40031)
 
-*One held-out street scene. Depth Anything V2 Small separates the crowd, the signpost, and the building from the street. GoDepthV2 recovers those foreground outlines with 1.57M parameters.*
+![A dancer with one arm raised, the large teacher model’s depth map, and GoDepthV2. Bright is near.](paper/final-figures/readme_teaser.png)
+
+*The teacher, Depth Anything V2 Small, and GoDepthV2 on the same photograph. Yellow is nearer.*
 
 All released weights in `weights/` were trained from random initialization using pseudo-labels and intermediate feature targets from Depth Anything V2 Small (Apache-2.0). No released checkpoint loads or fine-tunes ImageNet-pretrained weights or any non-commercial checkpoint. See `NOTICE.md` for attribution and licensing details.
 

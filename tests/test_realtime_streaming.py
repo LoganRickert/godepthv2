@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(STREAM / "tests"))
 
 from test_audio_device import TestAudioDevice
+from test_audio_select import TestAudioSelect
 from test_audio_sync import TestAudioSync
 from test_hold import TestHold
 from test_checkpoint import TestCheckpointChoice
@@ -35,6 +36,7 @@ from test_zoom import TestZoom
 __all__ = [
     "TestAskPassHelpers",
     "TestAudioDevice",
+    "TestAudioSelect",
     "TestAudioSync",
     "TestHold",
     "TestCalibration",
