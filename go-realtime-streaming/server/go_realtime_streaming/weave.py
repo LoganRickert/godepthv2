@@ -70,7 +70,7 @@ def small_layers(views: list[np.ndarray] | np.ndarray) -> np.ndarray:
 class ArrayWeaver:
     """Keep one context, one program, and one texture array across frames."""
 
-    def __init__(self, uniforms: dict) -> None:
+    def __init__(self, uniforms: dict, async_readback: bool = False) -> None:
         self.uniforms = uniforms
         self.context = make_context()
         self.moderngl = __import__("moderngl")
@@ -86,7 +86,14 @@ class ArrayWeaver:
         vertices = self.context.buffer(np.array([0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1], dtype="f4"))
         self.quad = self.context.vertex_array(self.program, [(vertices, "2f", "a_position")])
         self.texture = None
-        self._pool = [np.empty((screen_h, screen_w, 3), np.uint8) for _ in range(6)]
+        self._readback = np.empty((screen_h, screen_w, 3), np.uint8)
+        self._pending = None
+        self._buffers = []
+        if async_readback:
+            for _ in range(2):
+                self._buffers.append(self.context.buffer(reserve=self._readback.nbytes))
+        # One encoder, two queued frames and one being produced.
+        self._pool = [np.empty_like(self._readback) for _ in range(4)]
         self._free = list(self._pool)
 
     def _ensure(self, width: int, height: int, depth: int) -> None:
@@ -98,8 +105,8 @@ class ArrayWeaver:
             self.texture.repeat_x = False
             self.texture.repeat_y = False
 
-    def weave_layers(self, layers: np.ndarray) -> np.ndarray:
-        """Upload the flipped views, sample the array, and return a top-origin BGR weave."""
+    def weave_layers(self, layers: np.ndarray) -> np.ndarray | None:
+        """Return the current weave, or the previous one in asynchronous mode."""
 
         depth, height, width = layers.shape[0], layers.shape[1], layers.shape[2]
         self._ensure(width, height, depth)
@@ -109,14 +116,33 @@ class ArrayWeaver:
         self.context.viewport = (0, 0, self.screen_w, self.screen_h)
         self.texture.use(0)
         self.quad.render(self.moderngl.TRIANGLES)
-        raw = self.framebuffer.read(components=3, alignment=1)
+        if not self._buffers:
+            self.framebuffer.read_into(self._readback, components=3, alignment=1)
+            return self._flip()
+
+        # Issue the new transfer before mapping the older pixel pack buffer.
+        current = self._buffers.pop()
+        self.framebuffer.read_into(current, components=3, alignment=1)
+        previous = self.drain()
+        self._pending = current
+        return previous
+
+    def drain(self) -> np.ndarray | None:
+        """Collect the last queued transfer on the GL thread at clip end."""
+        if self._pending is None:
+            return None
+        self._pending.read_into(self._readback)
+        self._buffers.append(self._pending)
+        self._pending = None
+        return self._flip()
+
+    def _flip(self) -> np.ndarray:
         if self._free:
             dst = self._free.pop()
         else:
             dst = np.empty((self.screen_h, self.screen_w, 3), np.uint8)
             self._pool.append(dst)
-        src = np.frombuffer(raw, dtype=np.uint8).reshape(self.screen_h, self.screen_w, 3)
-        flip_readback(src, dst)
+        flip_readback(self._readback, dst)
         return dst
 
     def release(self, woven: np.ndarray | None) -> None:
@@ -130,4 +156,8 @@ class ArrayWeaver:
     def close(self) -> None:
         """Release the OpenGL context."""
 
+        for buffer in self._buffers:
+            buffer.release()
+        if self._pending is not None:
+            self._pending.release()
         self.context.release()

@@ -139,6 +139,9 @@ function New-GoUploadStage([string]$Src) {
     $names = @(
         "listener.py",
         "display.py",
+        "reconstruct.py",
+        "align32.so",
+        "align64.so",
         "protocol.py",
         "config.json",
         "start_listener.sh",

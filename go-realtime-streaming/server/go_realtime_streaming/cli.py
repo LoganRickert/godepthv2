@@ -11,8 +11,11 @@ from pathlib import Path
 from go_realtime_streaming.audio import DEFAULT_VOLUME_DB
 from go_realtime_streaming.depth import DEFAULT_DEPTH, DEFAULT_EASE
 from go_realtime_streaming.discovery import discover
+from go_realtime_streaming.lenticular import MODES
 from go_realtime_streaming.paths import DEFAULT_CHECKPOINT
-from go_realtime_streaming.stream import StreamError, StreamOptions, stream_clip
+from go_realtime_streaming.protocol import TRANSMISSION_SIZES
+from go_realtime_streaming.quality import MAX_VIDEO_MBPS, MIN_VIDEO_MBPS, QUALITY_MAX, TARGET_VIDEO_MBPS
+from go_realtime_streaming.stream import RECEIVER_KEYS, STAGE_KEYS, StreamError, StreamOptions, stream_clip
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -37,8 +40,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--min-jpeg-quality",
         type=int,
         default=None,
-        help="Lowest JPEG quality from 1 to 40. Omit to leave quality automatic.",
+        help="Lowest JPEG quality up to the selected maximum. Omit for automatic.",
     )
+    parser.add_argument("--jpeg-mode", choices=MODES, default="standard",
+                        help="aligned, lenticular, and hybrid need the updated Go listener and 100%% transmission")
+    parser.add_argument("--source-percent", type=int, default=100, help="View resolution before weaving (50 to 100)")
+    parser.add_argument("--transmission-percent", type=int, choices=tuple(TRANSMISSION_SIZES), default=100,
+                        help="Experimental JPEG resolution preset (default 100)")
+    parser.add_argument("--max-video-mbps", type=float, default=TARGET_VIDEO_MBPS,
+                        help="Adaptive video target in Mbps (1 to 120, default 38.4)")
+    parser.add_argument("--max-jpeg-quality", type=int, default=QUALITY_MAX,
+                        help="Highest adaptive JPEG quality from 1 to 100 (default 40)")
+    parser.add_argument("--async-readback", action="store_true",
+                        help="Overlap GPU readback with rendering (adds one frame of latency)")
     parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT, help="GoDepthV2 checkpoint")
     return parser
 
@@ -76,8 +90,17 @@ def print_stats(stats: dict) -> None:
         int(stats.get("jpeg_quality") or 0),
         "jpeg_bytes",
         round(float(stats.get("jpeg_bytes_mean") or 0.0), 1),
+        "video_sent_mbps", round(stats.get("video_sent_mbps", 0), 1),
+        "video_budget_mbps", round(stats.get("video_budget_mbps", 0), 1),
+        "jpeg_mode", stats.get("jpeg_mode", "standard"), "blue_red_rows", stats.get("row_offsets", (0,0)),
+        "video_target_mbps", stats.get("video_target_mbps", TARGET_VIDEO_MBPS),
+        "video_demand_mbps", round(stats.get("video_demand_mbps", 0), 1),
         "send_ms",
         round(float(stats.get("send_latency_ms") or 0.0), 2),
+        *(f"{key}={stats.get(key, 0):.2f}" for key in STAGE_KEYS),
+        *(f"go_{key}={stats[key]:.2f}" for key in (*RECEIVER_KEYS, "paint_gap") if key in stats and key != "painted_fps"),
+        "encode_queue", stats.get("encode_queue", 0),
+        "send_queue", stats.get("send_queue", 0),
         "audio",
         int(stats.get("audio_packets") or 0),
         flush=True,
@@ -87,7 +110,12 @@ def print_stats(stats: dict) -> None:
 def main(argv: list[str] | None = None) -> int:
     """Parse arguments, connect to the listener, and stream until the clip ends."""
 
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not 50 <= args.source_percent <= 100:
+        parser.error("--source-percent must be between 50 and 100")
+    if not MIN_VIDEO_MBPS <= args.max_video_mbps <= MAX_VIDEO_MBPS:
+        parser.error("--max-video-mbps must be between 1 and 120")
     stop = threading.Event()
 
     def handle_stop(_signum, _frame) -> None:
@@ -101,6 +129,8 @@ def main(argv: list[str] | None = None) -> int:
         host = resolve_host(args.host)
         options = StreamOptions(
             video=args.video,
+            jpeg_mode=args.jpeg_mode,
+            async_readback=args.async_readback,
             host=host,
             calibration=args.calibration,
             offset_x=args.offset_x,
@@ -110,6 +140,10 @@ def main(argv: list[str] | None = None) -> int:
             ease=args.depth_ease,
             volume_db=args.volume_db,
             min_jpeg_quality=args.min_jpeg_quality,
+            max_jpeg_quality=args.max_jpeg_quality,
+            video_mbps=args.max_video_mbps,
+            source_percent=args.source_percent,
+            transmission_percent=args.transmission_percent,
             checkpoint=args.checkpoint,
         )
         stats = stream_clip(options, stop=stop, on_stats=print_stats)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from time import perf_counter
 
 import cv2
 import numpy as np
@@ -23,6 +24,7 @@ if HAS_NUMBA:
 
 _TILES = None
 _BLEND = None
+_RESIZED = None
 
 
 def inference_device() -> torch.device:
@@ -84,6 +86,21 @@ def render_views_from_disparity(color: np.ndarray, disparity: np.ndarray) -> np.
     return tiles
 
 
+def resize_views(views: np.ndarray, percent: int) -> np.ndarray:
+    """Keep layers separate so area filtering cannot bleed between views."""
+    if percent == 100:
+        return views
+    count, height, width, channels = views.shape
+    size = (round(width * percent / 100), round(height * percent / 100))
+    global _RESIZED
+    shape = (count, size[1], size[0], channels)
+    if _RESIZED is None or _RESIZED.shape != shape:
+        _RESIZED = np.empty(shape, dtype=views.dtype)
+    for view, dst in zip(views, _RESIZED):
+        cv2.resize(view, size, dst=dst, interpolation=cv2.INTER_AREA)
+    return _RESIZED
+
+
 class StreamPipeline:
     """Render one display-oriented frame into a 1440×2560 weave."""
 
@@ -96,6 +113,7 @@ class StreamPipeline:
         depth: float = DEFAULT_DEPTH,
         ease: float = DEFAULT_EASE,
         zoom: float | None = None,
+        async_readback: bool = False,
     ) -> None:
         self.offset_x = offset_x
         self.focus = focus
@@ -104,10 +122,14 @@ class StreamPipeline:
         self.zoom = zoom
         cv2.setNumThreads(1)
         self.device = inference_device()
+        if self.device.type == "cuda" and torch.get_num_threads() > 2:
+            torch.set_num_threads(2)
         model, _kind, _meta = load_checkpoint(checkpoint, arch="v2", map_location="cpu")
         model.to(self.device)
         self.depth_fn = FastDepth(model, self.device)
-        self.weaver = ArrayWeaver(uniforms)
+        self.weaver = ArrayWeaver(uniforms, async_readback)
+        self.timings = {}
+        self.source_percent = 100
         blank = np.zeros((INPUT_H, INPUT_W, 3), np.uint8)
         self.depth_fn(blank)
         render_views_from_disparity(blank, np.zeros((INPUT_H, INPUT_W), np.float32))
@@ -119,11 +141,13 @@ class StreamPipeline:
         depth: float | None = None,
         ease: float | None = None,
         zoom: float | None = None,
+        source_percent: int = 100,
     ) -> None:
         """Update crop and disparity controls for later frames."""
 
         self.offset_x = offset_x
         self.focus = focus
+        self.source_percent = source_percent
         if depth is not None:
             self.depth = depth
         if ease is not None:
@@ -131,14 +155,26 @@ class StreamPipeline:
         if zoom is not None:
             self.zoom = zoom
 
-    def render(self, frame: np.ndarray) -> np.ndarray:
+    def render(self, frame: np.ndarray) -> np.ndarray | None:
         """Crop, estimate depth, splat, and weave one frame."""
 
+        start = perf_counter()
         window = extract_window(frame, self.offset_x, self.zoom)
+        cropped = perf_counter()
         nearer = self.depth_fn(window)
         disparity = shape_stream_disparity(nearer, focus=self.focus, depth=self.depth, ease=self.ease)
-        layers = small_layers(render_views_from_disparity(window, disparity))
-        return self.weaver.weave_layers(layers)
+        shaped = perf_counter()
+        views = render_views_from_disparity(window, disparity)
+        layers = small_layers(resize_views(views, self.source_percent))
+        packed = perf_counter()
+        woven = self.weaver.weave_layers(layers)
+        self.timings = {
+            "crop_ms": (cropped - start) * 1000,
+            "depth_ms": (shaped - cropped) * 1000,
+            "views_ms": (packed - shaped) * 1000,
+            "weave_ms": (perf_counter() - packed) * 1000,
+        }
+        return woven
 
     def release_woven(self, woven: np.ndarray | None) -> None:
         """Return a weave buffer after the encoder is done with it."""

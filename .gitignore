@@ -19,6 +19,8 @@ data/
 cache/
 out/
 runs/
+measurements/*.csv
+measurements/*.json
 *.[mM][oO][vV]
 *.[mM][pP]4
 
@@ -40,3 +42,7 @@ paper/*.out
 paper/*.synctex.gz
 paper/*.xdv
 paper/build/
+
+# Go framebuffer helpers shipped for both Linux ARM ABIs
+!go-realtime-streaming/go/align32.so
+!go-realtime-streaming/go/align64.so

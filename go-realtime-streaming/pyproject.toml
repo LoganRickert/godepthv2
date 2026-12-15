@@ -7,6 +7,7 @@ license = "Apache-2.0"
 requires-python = ">=3.11"
 authors = [{ name = "Logan Rickert" }]
 dependencies = [
+    "Pillow>=10",
     "numpy>=1.24",
     "opencv-python>=4.8",
     "torch>=2.1",
@@ -25,6 +26,7 @@ dev = [
 [project.scripts]
 go-realtime-streaming = "go_realtime_streaming.cli:main"
 go-realtime-streaming-gui = "go_realtime_streaming.gui:main"
+godepth-export = "go_realtime_streaming.export:main"
 
 [build-system]
 requires = ["setuptools>=68"]

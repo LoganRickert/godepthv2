@@ -28,6 +28,32 @@ TJFLAG_FASTUPSAMPLE = 256
 _WORKER = {}
 
 
+def _bind(symbol, argtypes):
+    symbol.argtypes = argtypes
+    symbol.restype = None
+    return symbol
+
+
+def load_painter():
+    """Load the optional companion library matching the Python process ABI."""
+    bits = ctypes.sizeof(ctypes.c_void_p) * 8
+    try:
+        lib = ctypes.CDLL(str(Path(__file__).with_name("align%d.so" % bits).resolve()))
+        paint = lib.paint_aligned_v1
+    except (OSError, AttributeError):
+        return None, None, None
+    paint = _bind(paint, [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_int] * 5)
+    try:
+        scatter = _bind(lib.scatter_tiles_v1, [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_int] * 5)
+        residual = _bind(lib.paint_residual_v1, [ctypes.c_void_p, ctypes.c_void_p] + [ctypes.c_int] * 3)
+    except AttributeError:
+        scatter = residual = None
+    return paint, scatter, residual
+
+
+PAINT_ALIGNED, SCATTER_TILES, PAINT_RESIDUAL = load_painter()
+
+
 class VarScreen:
     """The subset of ``fb_var_screeninfo`` needed to paint the panel."""
 
@@ -70,6 +96,42 @@ class Framebuffer:
         height = max(SCREEN_H, int(self.screen.yres_virtual or SCREEN_H))
         self.mm = mmap.mmap(self.fd, self.stride * height, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE)
         self.origin = int(self.screen.yoffset) * self.stride
+
+    def paint_aligned(self, raw, blue: int, red: int) -> None:
+        """Undo the two signed row shifts as pixels enter the framebuffer."""
+        if PAINT_ALIGNED is None or len(raw) != BGRX_BYTES or max(abs(blue), abs(red)) > 6:
+            raise ValueError("Invalid aligned frame or unavailable native painter")
+        if (self.stride < SCREEN_W * 4 or self.stride % 4 or self.origin < 0 or
+                self.origin + SCREEN_H * self.stride > len(self.mm)):
+            raise ValueError("Invalid framebuffer geometry")
+        src = ctypes.c_char.from_buffer(raw)
+        dst = ctypes.c_char.from_buffer(self.mm, self.origin)
+        PAINT_ALIGNED(ctypes.addressof(dst), ctypes.addressof(src),
+                      SCREEN_W, SCREEN_H, self.stride, blue, red)
+
+    def scatter_tiles(self, raw, bitmap, mosaic_w: int, mosaic_h: int) -> None:
+        """Copy decoded mosaic tiles into the framebuffer."""
+        if SCATTER_TILES is None or mosaic_w <= 0 or mosaic_h <= 0 or len(bitmap) < 450:
+            raise ValueError("Invalid tile frame or unavailable hybrid painter")
+        if (self.stride < SCREEN_W * 4 or self.stride % 4 or self.origin < 0 or
+                self.origin + SCREEN_H * self.stride > len(self.mm)):
+            raise ValueError("Invalid framebuffer geometry")
+        src = ctypes.c_char.from_buffer(raw)
+        dst = ctypes.c_char.from_buffer(self.mm, self.origin)
+        bits = ctypes.create_string_buffer(bytes(bitmap), 450)
+        SCATTER_TILES(ctypes.addressof(dst), ctypes.addressof(src), ctypes.addressof(bits),
+                      SCREEN_W, SCREEN_H, self.stride, 32, 45)
+
+    def paint_residual(self, raw) -> None:
+        """Saturated-add one decoded residual onto the framebuffer."""
+        if PAINT_RESIDUAL is None or len(raw) < BGRX_BYTES:
+            raise ValueError("Invalid residual frame or unavailable hybrid painter")
+        if (self.stride < SCREEN_W * 4 or self.stride % 4 or self.origin < 0 or
+                self.origin + SCREEN_H * self.stride > len(self.mm)):
+            raise ValueError("Invalid framebuffer geometry")
+        src = ctypes.c_char.from_buffer(raw)
+        dst = ctypes.c_char.from_buffer(self.mm, self.origin)
+        PAINT_RESIDUAL(ctypes.addressof(dst), ctypes.addressof(src), SCREEN_W, SCREEN_H, self.stride)
 
     def paint_raw(self, raw) -> None:
         """Copy one decoded BGRX frame into the framebuffer."""
@@ -128,7 +190,8 @@ def flags_for(fastdct: bool) -> int:
     return flags
 
 
-def decode_bgrx(tj, handle, blob: bytes, dest, fastdct: bool) -> None:
+def decode_bgrx(tj, handle, blob: bytes, dest, fastdct: bool,
+                width: int = SCREEN_W, height: int = SCREEN_H) -> None:
     """Decode one JPEG into a BGRX destination buffer."""
 
     jpeg = ctypes.create_string_buffer(blob, len(blob))
@@ -137,9 +200,9 @@ def decode_bgrx(tj, handle, blob: bytes, dest, fastdct: bool) -> None:
         ctypes.addressof(jpeg),
         len(blob),
         dest,
-        SCREEN_W,
+        width,
         0,
-        SCREEN_H,
+        height,
         TJPF_BGRX,
         flags_for(fastdct),
     )
@@ -165,13 +228,17 @@ def worker_main(job_q, result_q, shm_name: str) -> None:
         job = job_q.get()
         if job is None:
             break
-        slot, index, blob = job
+        if len(job) == 5:
+            slot, index, blob, width, height = job
+        else:
+            slot, index, blob = job
+            width, height = SCREEN_W, SCREEN_H
         view = None
         try:
             view = ctypes.c_char.from_buffer(_WORKER["shm"].buf, slot * BGRX_BYTES)
             dest = ctypes.addressof(view)
             start = time.perf_counter()
-            decode_bgrx(_WORKER["tj"], _WORKER["handle"], blob, dest, True)
+            decode_bgrx(_WORKER["tj"], _WORKER["handle"], blob, dest, True, width, height)
             elapsed = (time.perf_counter() - start) * 1000.0
             result_q.put((index, slot, elapsed, ""))
         except Exception as exc:  # noqa: BLE001 - the parent records the worker error

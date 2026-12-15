@@ -47,6 +47,9 @@ try {
     $files = @(
         (Join-Path $stage "listener.py"),
         (Join-Path $stage "display.py"),
+        (Join-Path $stage "reconstruct.py"),
+        (Join-Path $stage "align32.so"),
+        (Join-Path $stage "align64.so"),
         (Join-Path $stage "protocol.py"),
         (Join-Path $stage "config.json"),
         (Join-Path $stage "start_listener.sh"),

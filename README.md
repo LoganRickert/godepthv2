@@ -12,6 +12,41 @@ Monocular depth estimation predicts the relative distance of objects within a sc
 
 *The teacher, Depth Anything V2 Small, and GoDepthV2 on the same photograph. Yellow is nearer.*
 
+## Quick Start
+
+Install the package in a Python 3.11+ environment. The `weave` extra installs Cython and Numba. Cython compiles `godepthv2.cy_views` from `src/godepthv2/cy_views.pyx` during that install. Without Cython the package still installs, and the crop and flip path stays in Python. Numba speeds up the 66-view splat.
+
+```bash
+pip install -e ".[weave]"
+pip install -e ./go-realtime-streaming
+```
+
+The second install is the Looking Glass Go streamer. Still and video quilts call that package, so a change to its crop, depth, or weave shows up in these commands too.
+
+Run depth on a photo of any size. `--resize` scales the photo so it covers the 176×256 network window, then center-crops it. A wide photo loses the sides. A tall photo loses the top and bottom. Nothing is stretched.
+
+```bash
+python tools/infer.py --resize --checkpoint weights/godepth-v2.pt --input photo.jpg --output out/
+```
+
+Write one 1440×2560 quilt for the Go. Calibration, zoom, and the other weave controls can live in `go-realtime-streaming/.env` or be passed as flags. Flags win.
+
+```bash
+python -m go_realtime_streaming.export photo.jpg --output quilt.png
+```
+
+Write a quilt video the same way. The picture is woven one frame at a time, and the source audio is copied onto the output when the file has an audio track. `ffmpeg` must be on `PATH`.
+
+```bash
+python -m go_realtime_streaming.export clip.mp4 --output quilt.mp4
+```
+
+Run the test suite:
+
+```bash
+python -m unittest discover -s tests -v
+```
+
 All released weights in `weights/` were trained from random initialization using pseudo-labels and intermediate feature targets from Depth Anything V2 Small (Apache-2.0). No released checkpoint loads or fine-tunes ImageNet-pretrained weights or any non-commercial checkpoint. See `NOTICE.md` for attribution and licensing details.
 
 ## Figures
@@ -63,33 +98,13 @@ The remaining figures are the ones from the paper. Brighter depth is nearer unle
 - `src/godepthv2/` — Python library implementing the model architectures, anchored distillation losses, evaluation metrics, disparity shaping, and row-wise weave helpers.
 - `tools/` — Command-line entry points for inference, training, ONNX export, INT8 quantization, GoDepthV2M depthwise-split export, sensor evaluation, and TCP frame streaming.
 - `weights/` — Released FP32 PyTorch state dicts, static FP32 ONNX graphs, and ESP-DL `w8a8` INT8 binaries for GoDepthV2, GoDepthV2M, and GoDepthV2S.
-- `splits/` — Megalith-10M image-ID lists (`public.json`) and split provenance (`public-provenance.json`). Source photographs are not redistributed.
+- `splits/` — Megalith-10M image-ID list (`public.json`, see [`splits/README.md`](splits/README.md)) and split provenance (`public-provenance.json`). Source photographs are not redistributed.
 - `camera/` — ESP-IDF project for an ESP32-S3-CAM board (OV5640 capture, ESP-DL INT8 inference, scanline weave, and 4:4:4 JPEG encoding) embedding `weights/godepth-v2.espdl`.
 - `GoDepthV2 - Boundary-Preserving Monocular Depth Distillation on a Microcontroller.pdf` — Compiled paper PDF at the repository root.
 - `paper/` — LaTeX manuscript sources (`main.tex`), finished figures (`final-figures/`), bibliography (`refs.bib`), and compiled `main.pdf`.
 - `measurements/` — Summaries and JSON tables for the paper's experiments and for the supplementary host-to-display streaming measurements.
 - `go-realtime-streaming/` — Host CLI and GUI that stream GoDepthV2 holograms to a Looking Glass Go, plus the waiting Go listener and upload/start/stop scripts. See [`go-realtime-streaming/README.md`](go-realtime-streaming/README.md).
 - `tests/` — Automated checks covering repository hygiene, weight loading and parity, display packet serialization, and build verification.
-
-## Quick Start
-
-Install the package in editable mode inside a Python 3.11+ environment:
-
-```bash
-pip install -e .
-```
-
-Run depth estimation on an image using a released checkpoint:
-
-```bash
-python tools/infer.py --checkpoint weights/godepth-v2.pt --input photo.jpg --output out/
-```
-
-Run the test suite:
-
-```bash
-python -m unittest discover -s tests -v
-```
 
 ## Released Models
 

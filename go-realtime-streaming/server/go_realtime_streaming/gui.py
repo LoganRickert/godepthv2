@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSizePolicy,
+    QScrollArea,
     QSlider,
     QStatusBar,
     QTableWidget,
@@ -38,8 +39,10 @@ from go_realtime_streaming.audio import DEFAULT_VOLUME_DB
 from go_realtime_streaming.pipeline import inference_device
 from go_realtime_streaming.depth import DEFAULT_DEPTH, DEFAULT_EASE
 from go_realtime_streaming.discovery import discover
+from go_realtime_streaming.hybrid import MODE_NAMES
 from go_realtime_streaming.paths import DEFAULT_CHECKPOINT, MODEL_CHECKPOINTS, MODEL_LABELS, model_for_checkpoint, resolve_checkpoint
-from go_realtime_streaming.quality import QUALITY_MAX
+from go_realtime_streaming.protocol import TRANSMISSION_SIZES
+from go_realtime_streaming.quality import JPEG_LIMIT, MAX_VIDEO_MBPS, MIN_VIDEO_MBPS, QUALITY_MAX, TARGET_VIDEO_MBPS
 from go_realtime_streaming.stream import StreamError, StreamOptions, empty_stats, read_receiver_status, stream_clip
 from go_realtime_streaming.video import MAX_ZOOM, MIN_ZOOM, first_frame, frame_zoom, preview_frame, probe_video, window_travel
 
@@ -417,6 +420,58 @@ class StreamWindow(QMainWindow):
         self.quality_value.setMinimumWidth(72)
         self.quality_slider.valueChanged.connect(self._quality_changed)
 
+        self.max_quality_slider = QSlider(Qt.Orientation.Horizontal)
+        self.max_quality_slider.setRange(1, JPEG_LIMIT)
+        self.max_quality_slider.setValue(QUALITY_MAX)
+        self.max_quality_value = QLabel(str(QUALITY_MAX))
+        self.max_quality_value.setMinimumWidth(72)
+        self.max_quality_slider.setToolTip("Allow higher quality when bandwidth permits. Match the minimum to lock quality.")
+        self.max_quality_slider.valueChanged.connect(self._max_quality_changed)
+
+        self.bandwidth_slider = QSlider(Qt.Orientation.Horizontal)
+        self.bandwidth_slider.setRange(round(MIN_VIDEO_MBPS * 10), round(MAX_VIDEO_MBPS * 10))
+        self.bandwidth_slider.setValue(round(TARGET_VIDEO_MBPS * 10))
+        self.bandwidth_slider.setPageStep(50)
+        self.bandwidth_value = QLabel(f"{TARGET_VIDEO_MBPS:.1f} Mbps")
+        self.bandwidth_value.setMinimumWidth(90)
+        self.bandwidth_slider.setToolTip(
+            "Adaptive video target. Audio is separate. A high minimum JPEG quality can exceed this target."
+        )
+        self.bandwidth_slider.valueChanged.connect(self._bandwidth_changed)
+
+        self.source_slider = QSlider(Qt.Orientation.Horizontal)
+        self.source_slider.setRange(50, 100)
+        self.source_slider.setValue(100)
+        self.source_slider.setToolTip("Resize each view before weaving. Depth estimation stays at full resolution.")
+        self.source_value = QLabel("100%")
+        self.source_value.setMinimumWidth(72)
+        self.transmission_steps = tuple(TRANSMISSION_SIZES)
+        self.transmission_slider = QSlider(Qt.Orientation.Horizontal)
+        self.transmission_slider.setRange(0, len(self.transmission_steps) - 1)
+        self.transmission_slider.setPageStep(1)
+        self.transmission_slider.setValue(len(self.transmission_steps) - 1)
+        self.transmission_value = QLabel()
+        self.transmission_value.setMinimumWidth(140)
+        self.transmission_slider.setToolTip(
+            "Experimental. Smaller JPEGs can soften the 3D effect or cause ghosting. Return to 100% to restore it."
+        )
+        self.source_slider.valueChanged.connect(self._resolution_changed)
+        self.transmission_slider.valueChanged.connect(self._resolution_changed)
+        self._resolution_changed()
+
+        self.jpeg_mode = QComboBox()
+        self.jpeg_mode.addItem("Standard JPEG", "standard")
+        self.jpeg_mode.addItem("Standard JPEG, aligned", "aligned")
+        self.jpeg_mode.addItem("Custom tables only", "tables")
+        self.jpeg_mode.addItem("Lenticular JPEG (experimental)", "lenticular")
+        self.jpeg_mode.addItem("Hybrid (experimental)", "hybrid")
+        self.jpeg_mode.currentIndexChanged.connect(self._encoding_changed)
+        self.jpeg_mode.setToolTip(
+            "Choose before starting. Aligned modes need the updated listener and a real calibration. "
+            "Hybrid needs the rebuilt painter and sends full frames to an older listener."
+        )
+        self.async_box = QCheckBox("Async GPU readback")
+        self.async_box.setToolTip("Overlap transfers using two GPU buffers. Adds one frame of video delay.")
         self.loop_box = QCheckBox("Loop")
         self.loop_box.setChecked(True)
         self.loop_box.toggled.connect(self._loop_changed)
@@ -433,8 +488,11 @@ class StreamWindow(QMainWindow):
         self.stats_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.stats_table.setAlternatingRowColors(True)
         self.stats_table.setShowGrid(False)
-        self.stats_table.verticalHeader().setDefaultSectionSize(26)
-        self.stats_table.setFixedHeight(26 * (len(STAT_ROWS) + 1) + 8)
+        row_height = max(22, self.stats_table.fontMetrics().height() + 4)
+        self.stats_table.verticalHeader().setMinimumSectionSize(row_height)
+        self.stats_table.verticalHeader().setDefaultSectionSize(row_height)
+        self.stats_table.setFixedHeight(row_height * (len(STAT_ROWS) + 1) + 8)
+        self.stage_stats = QLabel()
         self._fill_stats(self.last_stats)
 
         top = QHBoxLayout()
@@ -467,8 +525,13 @@ class StreamWindow(QMainWindow):
         live.addRow("Depth", self._row(self.depth_slider, self.depth_value))
         live.addRow("Depth Ease", self._row(self.ease_slider, self.ease_value))
         live.addRow("Volume", self._row(self.volume_slider, self.volume_value))
+        live.addRow("Encoding", self.jpeg_mode)
         live.addRow("Min JPEG Quality", self._row(self.quality_slider, self.quality_value))
-        live.addRow(self.loop_box)
+        live.addRow("Max JPEG Quality", self._row(self.max_quality_slider, self.max_quality_value))
+        live.addRow("Max Video Bandwidth", self._row(self.bandwidth_slider, self.bandwidth_value))
+        live.addRow("Source Resolution", self._row(self.source_slider, self.source_value))
+        live.addRow("Transmission Resolution", self._row(self.transmission_slider, self.transmission_value))
+        live.addRow(self.loop_box, self.async_box)
 
         right = QVBoxLayout()
         right.addLayout(top)
@@ -477,13 +540,22 @@ class StreamWindow(QMainWindow):
         right.addLayout(live)
         right.addWidget(self._section("Stream"))
         right.addWidget(self.stats_table)
+        right.addWidget(self.stage_stats)
         right.addStretch(1)
 
         body = QHBoxLayout()
         body.setContentsMargins(12, 12, 12, 12)
         body.setSpacing(12)
         body.addWidget(self.preview, 1)
-        body.addLayout(right, 1)
+        controls = QWidget()
+        right.setContentsMargins(0, 0, 0, 0)
+        controls.setLayout(right)
+        scroll = QScrollArea()
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(controls)
+        scroll.setMinimumWidth(controls.minimumSizeHint().width() + scroll.verticalScrollBar().sizeHint().width())
+        body.addWidget(scroll, 1)
 
         root = QWidget()
         root.setLayout(body)
@@ -492,7 +564,7 @@ class StreamWindow(QMainWindow):
         self.status = QStatusBar()
         self.setStatusBar(self.status)
         self.status.showMessage("Waiting...")
-        self.resize(1040, 820)
+        self.resize(1100, 930)
         self.hold_timer = QTimer(self)
         self.hold_timer.setInterval(500)
         self.hold_timer.timeout.connect(self._poll_hold)
@@ -513,6 +585,34 @@ class StreamWindow(QMainWindow):
         return box
 
     def _fill_stats(self, stats: dict) -> None:
+        receiver = ""
+        if "decoded_fps" in stats:
+            receiver = (
+                f"\nGo  In {stats['received_fps']:.1f} fps    Decoded {stats['decoded_fps']:.1f} fps    "
+                f"Pending {stats['pending']}    Late {stats['late_frames']}"
+                f"\nDecode {stats['decode_ms']:.1f} ms    Paint {stats['paint_ms']:.1f} ms    "
+                f"Received - painted {stats['paint_gap']}"
+            )
+        if stats.get("jpeg_mode") in ("aligned", "lenticular"):
+            blue, red = stats.get("row_offsets", (0, 0))
+            if blue or red:
+                receiver += f"\nAlignment rows    Blue {blue:+d}    Red {red:+d}"
+            elif stats.get("jpeg_mode") == "lenticular":
+                receiver += "\nNo alignment shift for this calibration. Using custom tables only."
+            else:
+                receiver += "\nNo alignment shift for this calibration. Using standard JPEG."
+        if stats.get("jpeg_mode") == "hybrid":
+            mode = int(stats.get("hybrid_mode") or 0)
+            receiver += f"\nHybrid {MODE_NAMES[mode]}    Changed tiles {int(stats.get('changed_tiles') or 0)}"
+        self.stage_stats.setText(
+            f"Read wait {stats.get('read_ms', 0):.1f} ms    Crop {stats.get('crop_ms', 0):.1f} ms    "
+            f"Depth {stats.get('depth_ms', 0):.1f} ms    Views {stats.get('views_ms', 0):.1f} ms\n"
+            f"Weave {stats.get('weave_ms', 0):.1f} ms    JPEG {stats.get('jpeg_ms', 0):.1f} ms    "
+            f"Queues  JPEG {stats.get('encode_queue', 0)}/2    Send {stats.get('send_queue', 0)}/2"
+            f"\nVideo Mbps    Sent {stats.get('video_sent_mbps', 0):.1f}    "
+            f"Need at 24 FPS {stats.get('video_demand_mbps', 0):.1f}    "
+            f"Budget {stats.get('video_budget_mbps', self.bandwidth_slider.value() / 10):.1f}{receiver}"
+        )
         for row, (key, label, template) in enumerate(STAT_ROWS):
             raw = stats.get(key) or 0
             if key == "jpeg_bytes_mean":
@@ -615,8 +715,33 @@ class StreamWindow(QMainWindow):
         self._push_live()
 
     def _quality_changed(self, value: int) -> None:
-        self.quality_value.setText("Auto" if value <= 0 else str(value))
+        auto = "Auto" if self.jpeg_mode.currentData() in ("standard", "aligned", "hybrid") else "Auto (1)"
+        self.quality_value.setText(auto if value <= 0 else str(value))
         self._push_live()
+
+    def _max_quality_changed(self, value: int) -> None:
+        self.max_quality_value.setText(str(value))
+        self.quality_slider.setMaximum(value)
+        self._push_live()
+
+    def _encoding_changed(self) -> None:
+        aligned = self.jpeg_mode.currentData() in ("aligned", "lenticular", "hybrid")
+        if aligned:
+            self.transmission_slider.setValue(len(self.transmission_steps) - 1)
+        self.transmission_slider.setEnabled(not aligned)
+        self._quality_changed(self.quality_slider.value())
+
+    def _resolution_changed(self) -> None:
+        self.source_value.setText(f"{self.source_slider.value()}%")
+        percent = self.transmission_steps[self.transmission_slider.value()]
+        width, height = TRANSMISSION_SIZES[percent]
+        self.transmission_value.setText(f"{percent}%  {width} x {height}")
+        self._push_live()
+
+    def _bandwidth_changed(self, value: int) -> None:
+        self.bandwidth_value.setText(f"{value / 10:.1f} Mbps")
+        self._push_live()
+        self._fill_stats(self.last_stats)
 
     def _quality_floor(self) -> int | None:
         value = int(self.quality_slider.value())
@@ -639,6 +764,10 @@ class StreamWindow(QMainWindow):
             loop=self.loop_box.isChecked(),
             focus_set=True,
             min_jpeg_quality=self._quality_floor(),
+            max_jpeg_quality=self.max_quality_slider.value(),
+            video_mbps=self.bandwidth_slider.value() / 10,
+            source_percent=self.source_slider.value(),
+            transmission_percent=self.transmission_steps[self.transmission_slider.value()],
             quality_set=True,
             offset_x=self.offset_slider.value(),
             offset_set=True,
@@ -898,10 +1027,18 @@ class StreamWindow(QMainWindow):
             ease=float(self.ease_slider.value()),
             volume_db=float(self.volume_slider.value()),
             min_jpeg_quality=self._quality_floor(),
+            max_jpeg_quality=self.max_quality_slider.value(),
+            video_mbps=self.bandwidth_slider.value() / 10,
+            source_percent=self.source_slider.value(),
+            transmission_percent=self.transmission_steps[self.transmission_slider.value()],
             loop=self.loop_box.isChecked(),
             checkpoint=self.selected_checkpoint(),
+            async_readback=self.async_box.isChecked(),
+            jpeg_mode=self.jpeg_mode.currentData(),
         )
         self.stop_event = threading.Event()
+        self.jpeg_mode.setEnabled(False)
+        self.async_box.setEnabled(False)
         self.worker = StreamWorker(options, self.stop_event)
         self.worker.stats.connect(self.on_stats)
         self.worker.failed.connect(self.on_failed)
@@ -932,6 +1069,8 @@ class StreamWindow(QMainWindow):
     def _retire_worker(self) -> None:
         """Drop the worker only after its thread has stopped, then start a switched clip."""
 
+        self.jpeg_mode.setEnabled(True)
+        self.async_box.setEnabled(True)
         worker = self.worker
         self.worker = None
         if worker is None:

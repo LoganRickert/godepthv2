@@ -48,7 +48,7 @@ STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 stage_go_upload "$SRC" "$STAGE"
 
-if ! run_go_scp "$HERE" "$STAGE/listener.py" "$STAGE/display.py" "$STAGE/protocol.py" "$STAGE/config.json" "$STAGE/start_listener.sh" "$STAGE/stop_listener.sh" "$STAGE/README.md" "$USER_NAME@$GO_IP:/LKG/realtime-streaming/"; then
+if ! run_go_scp "$HERE" "$STAGE/listener.py" "$STAGE/display.py" "$STAGE/reconstruct.py" "$STAGE/align32.so" "$STAGE/align64.so" "$STAGE/protocol.py" "$STAGE/config.json" "$STAGE/start_listener.sh" "$STAGE/stop_listener.sh" "$STAGE/README.md" "$USER_NAME@$GO_IP:/LKG/realtime-streaming/"; then
     fail "Could not copy the listener files."
 fi
 

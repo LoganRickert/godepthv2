@@ -132,6 +132,28 @@ def resize_rgb(rgb: np.ndarray, width: int, height: int) -> np.ndarray:
     return cv2.resize(rgb, (width, height), interpolation=cv2.INTER_AREA)
 
 
+def cover_rgb(rgb: np.ndarray, width: int = INPUT_W, height: int = INPUT_H) -> np.ndarray:
+    """Scale an image so it covers ``width`` by ``height``, then center-crop.
+
+    Area filtering does the scale. A wide image loses the sides. A tall image
+    loses the top and bottom. The crop is not stretched.
+    """
+
+    src_h, src_w = rgb.shape[:2]
+    if src_w < 1 or src_h < 1:
+        raise ValueError("image has no pixels")
+    scale = max(width / src_w, height / src_h)
+    resized_w = max(width, int(round(src_w * scale)))
+    resized_h = max(height, int(round(src_h * scale)))
+    resized = resize_rgb(rgb, resized_w, resized_h)
+    x = max(0, (resized.shape[1] - width) // 2)
+    y = max(0, (resized.shape[0] - height) // 2)
+    crop = np.ascontiguousarray(resized[y : y + height, x : x + width])
+    if crop.shape[0] != height or crop.shape[1] != width:
+        crop = np.ascontiguousarray(resize_rgb(crop, width, height))
+    return crop
+
+
 def resize_depth(depth: np.ndarray, width: int, height: int) -> np.ndarray:
     return cv2.resize(depth, (width, height), interpolation=cv2.INTER_LINEAR)
 

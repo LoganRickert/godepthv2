@@ -130,6 +130,11 @@ $ErrorActionPreference = 'Stop'
 . '{ROOT / "go_ssh.ps1"}'
 $stage = New-GoUploadStage '{ROOT / "go"}'
 $bytes = [System.IO.File]::ReadAllBytes((Join-Path $stage 'start_listener.sh'))
+foreach ($name in 'align32.so', 'align64.so') {{
+    $source = Get-FileHash -LiteralPath (Join-Path '{ROOT / "go"}' $name)
+    $copy = Get-FileHash -LiteralPath (Join-Path $stage $name)
+    if ($source.Hash -ne $copy.Hash) {{ throw "Bad receiver library copy" }}
+}}
 $cr = @($bytes | Where-Object {{ $_ -eq 13 }}).Count
 Write-Output ('stage=' + $stage)
 Write-Output ('cr=' + $cr)

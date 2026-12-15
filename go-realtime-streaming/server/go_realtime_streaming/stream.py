@@ -7,10 +7,12 @@ import queue
 import socket
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from go_realtime_streaming import lenticular
 from go_realtime_streaming.audio import (
     DEFAULT_VOLUME_DB,
     AudioPipe,
@@ -20,19 +22,29 @@ from go_realtime_streaming.audio import (
 )
 from go_realtime_streaming.calibration import load_calibration, weave_uniforms
 from go_realtime_streaming.depth import DEFAULT_DEPTH, DEFAULT_EASE
+from go_realtime_streaming.hybrid import MODE_SKIP, HybridState
 from go_realtime_streaming.paths import DEFAULT_CHECKPOINT
 from go_realtime_streaming.pipeline import StreamPipeline
 from go_realtime_streaming.protocol import (
     AUDIO_CHUNK_MS,
     AUDIO_PORT,
     STATUS_PORT,
+    ROW_SHIFTS,
+    TYPE_ALIGNED,
     TYPE_AUDIO,
     TYPE_VIDEO,
     VIDEO_PORT,
     encode_jpeg_420,
     pack_packet,
+    transmission_frame,
 )
-from go_realtime_streaming.quality import FPS, QualityController
+from go_realtime_streaming.quality import (
+    FPS,
+    QUALITY_MAX,
+    TARGET_VIDEO_MBPS,
+    QualityController,
+    huffman_cooldown,
+)
 from go_realtime_streaming.video import PacedStream, PrefetchStream, probe_video
 
 StatsCallback = Callable[[dict], None]
@@ -86,6 +98,12 @@ class StreamOptions:
     video_port: int = VIDEO_PORT
     audio_port: int = AUDIO_PORT
     status_port: int = STATUS_PORT
+    async_readback: bool = False
+    jpeg_mode: str = "standard"
+    max_jpeg_quality: int = QUALITY_MAX
+    video_mbps: float = TARGET_VIDEO_MBPS
+    source_percent: int = 100
+    transmission_percent: int = 100
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def set_live(
@@ -102,6 +120,10 @@ class StreamOptions:
         offset_set: bool = False,
         min_jpeg_quality: int | None = None,
         quality_set: bool = False,
+        max_jpeg_quality: int | None = None,
+        video_mbps: float | None = None,
+        source_percent: int | None = None,
+        transmission_percent: int | None = None,
     ) -> None:
         """Update controls that apply without restarting ffmpeg."""
 
@@ -120,6 +142,14 @@ class StreamOptions:
                 self.zoom = zoom
             if offset_set:
                 self.offset_x = offset_x
+            if source_percent is not None:
+                self.source_percent = source_percent
+            if transmission_percent is not None:
+                self.transmission_percent = transmission_percent
+            if video_mbps is not None:
+                self.video_mbps = video_mbps
+            if max_jpeg_quality is not None:
+                self.max_jpeg_quality = max_jpeg_quality
             if quality_set:
                 self.min_jpeg_quality = min_jpeg_quality
 
@@ -128,6 +158,14 @@ class StreamOptions:
 
         with self._lock:
             return self.offset_x, self.focus, self.depth, self.ease, self.volume_db, self.zoom
+
+    def resolutions(self) -> tuple[int, int]:
+        with self._lock:
+            return self.source_percent, self.transmission_percent
+
+    def quality_limits(self) -> tuple[int | None, int, float]:
+        with self._lock:
+            return self.min_jpeg_quality, self.max_jpeg_quality, self.video_mbps
 
     def quality_floor(self) -> int | None:
         """Return the manual JPEG floor, or None when quality stays automatic."""
@@ -142,19 +180,32 @@ class StreamOptions:
             return self.loop
 
 
+RECEIVER_KEYS = (
+    "received_fps", "decoded_fps", "painted_fps", "decode_ms", "paint_ms",
+    "pending", "late_frames", "received", "decoded", "painted",
+)
+STAGE_KEYS = ("read_ms", "crop_ms", "depth_ms", "views_ms", "weave_ms", "jpeg_ms")
+
+
 def empty_stats() -> dict:
     """Return a zeroed status snapshot for the idle strip."""
 
     return {
+        **dict.fromkeys(STAGE_KEYS, 0.0),
+        "encode_queue": 0,
+        "send_queue": 0,
         "sender_fps": 0.0,
         "painted_fps": 0.0,
         "frames_sent": 0,
+        "video_sent_mbps": 0.0,
         "frames_skipped": 0,
         "frames_dropped": 0,
         "jpeg_quality": 0,
         "jpeg_bytes_mean": 0.0,
         "send_latency_ms": 0.0,
         "audio_packets": 0,
+        "hybrid_mode": 0,
+        "changed_tiles": 0,
         "message": "",
     }
 
@@ -171,17 +222,15 @@ class Sender:
             ) from exc
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.lock = threading.Lock()
-        self.send_ms: list[float] = []
 
-    def send(self, kind: int, index: int, media_ms: int, payload: bytes) -> float:
+    def send(self, kind: int, index: int, media_ms: int, payload: bytes, flags: int = 0) -> float:
         """Send one packet and return the send latency in milliseconds."""
 
-        packet = pack_packet(kind, index, media_ms, payload)
+        packet = pack_packet(kind, index, media_ms, payload, flags)
         start = time.perf_counter()
         with self.lock:
             self.sock.sendall(packet)
         elapsed = (time.perf_counter() - start) * 1000.0
-        self.send_ms.append(elapsed)
         return elapsed
 
     def close(self) -> None:
@@ -214,7 +263,8 @@ def wait_for_listener(
     stop: threading.Event,
     on_stats: StatsCallback | None = None,
     timeout: float = LISTENER_READY_S,
-) -> None:
+    port: int = STATUS_PORT,
+) -> dict:
     """Wait until the Go is holding or waiting, so a new clip does not pile up unread."""
 
     deadline = time.perf_counter() + timeout
@@ -222,18 +272,18 @@ def wait_for_listener(
     while time.perf_counter() < deadline:
         if stop.is_set():
             return
-        status = read_receiver_status(host)
+        status = read_receiver_status(host, port)
         if status:
             saw_status = True
             if listener_ready(status):
-                return
+                return status
         if on_stats is not None:
             stats = empty_stats()
             stats["message"] = "waiting for the Go"
             on_stats(stats)
         time.sleep(0.1)
-    if not saw_status:
-        return
+    if not saw_status or stop.is_set():
+        return {}
     raise StreamError("The Go is still finishing the previous stream.")
 
 
@@ -316,7 +366,20 @@ def stream_clip(
 
     info = probe_video(video_path)
     uniforms = weave_uniforms(load_calibration(options.calibration))
-    wait_for_listener(options.host, stop, on_stats)
+    if options.jpeg_mode not in lenticular.MODES:
+        raise StreamError("Unknown JPEG mode")
+    aligned = options.jpeg_mode in ("aligned", "lenticular")
+    custom = options.jpeg_mode in ("tables", "lenticular")
+    hybrid = options.jpeg_mode == "hybrid"
+    full_panel = options.transmission_percent == 100 and tuple(uniforms["screenSize"]) == (1440, 2560)
+    if aligned and not full_panel:
+        raise StreamError("RGB alignment requires a full 1440 x 2560 transmission.")
+    if hybrid and not full_panel:
+        raise StreamError("Hybrid tiles require a full 1440 x 2560 transmission.")
+    status = wait_for_listener(options.host, stop, on_stats, port=options.status_port)
+    if aligned and not stop.is_set() and status.get("aligned_v1") is not True:
+        raise StreamError("Update and restart the Go listener for alignment, or select Custom tables only.")
+    hybrid_ready = hybrid and status.get("hybrid_v1") is True
     if stop.is_set():
         stats = empty_stats()
         stats["message"] = "stopped"
@@ -336,15 +399,43 @@ def stream_clip(
             depth=options.depth,
             ease=options.ease,
             zoom=options.zoom,
+            async_readback=options.async_readback,
         )
     except Exception:
         sender.close()
         audio_sender.close()
         raise
+    try:
+        offsets = lenticular.alignment_rows(pipeline.weaver) if aligned else (0, 0)
+    except Exception:
+        pipeline.close()
+        sender.close()
+        audio_sender.close()
+        raise
+    prefix = ROW_SHIFTS.pack(*offsets) if offsets != (0, 0) else b""
+    kind = TYPE_ALIGNED if prefix else TYPE_VIDEO
     stats = empty_stats()
-    jpeg_sizes: list[int] = []
-    send_samples: list[float] = []
-    controller = QualityController(options.min_jpeg_quality)
+    stats["jpeg_mode"] = options.jpeg_mode
+    stats["row_offsets"] = offsets
+    # Each series has one writer. Snapshot worker-owned deques before averaging.
+    samples = {key: deque(maxlen=int(FPS * FPS_AVERAGE_S))
+               for key in (*STAGE_KEYS, "jpeg_bytes_mean", "send_latency_ms")}
+    pending = deque()
+
+    def limits():
+        floor, ceiling, mbps = options.quality_limits()
+        # The custom table's quality scale needs room below the standard floor.
+        return (1 if custom and floor is None else floor), ceiling, mbps
+
+    initial_limits = limits()
+    if custom:
+        # Conservative first-frame estimate from the depth sweep, before
+        # the rolling controller has any frame sizes to work with.
+        start_quality = min(35, round(initial_limits[2] / 1.6))
+        controller = QualityController(*initial_limits, initial=start_quality)
+    else:
+        controller = QualityController(*initial_limits)
+    encode_errors = []
     stream = None
     audio = None
     encode_q: queue.Queue = queue.Queue(maxsize=2)
@@ -354,6 +445,16 @@ def stream_clip(
     audio_error = {"text": ""}
 
     clock = [time.perf_counter()]
+
+    def enqueue(woven) -> None:
+        if woven is None:
+            return
+        index, media_ms, transmission = pending.popleft()
+        try:
+            encode_q.put_nowait((index, media_ms, woven, transmission))
+        except queue.Full:
+            pipeline.release_woven(woven)
+            stats["frames_dropped"] += 1
 
     def audio_loop() -> None:
         index = 0
@@ -385,38 +486,67 @@ def stream_clip(
             if not stop_audio.is_set():
                 audio_error["text"] = str(exc)
 
+    hybrid_state = HybridState() if hybrid_ready else None
+
     def encode_worker() -> None:
+        cooldown = 0
         while True:
             item = encode_q.get()
             if item is halt:
                 send_q.put(halt)
                 break
-            index, media_ms, woven = item
+            index, media_ms, woven, transmission = item
             try:
-                controller.set_min(options.quality_floor())
+                controller.set_limits(*limits())
                 quality_value = controller.current()
-                blob = encode_jpeg_420(woven, quality_value)
-                jpeg_sizes.append(len(blob))
-                controller.after_encode(len(blob))
+                started = time.perf_counter()
+                image = transmission_frame(woven, transmission)
+                optimize = cooldown == 0
+                if hybrid_state is not None:
+                    flags, blob, changed = hybrid_state.build(image, quality_value, optimize)
+                    stats["hybrid_mode"] = flags
+                    stats["changed_tiles"] = changed
+                elif custom:
+                    flags = 0
+                    blob = lenticular.encode(image, quality_value, offsets, optimize=optimize)
+                else:
+                    flags = 0
+                    blob = encode_jpeg_420(
+                        lenticular.shift_bgr(image, offsets),
+                        quality_value,
+                        optimize=optimize,
+                    )
+                encode_ms = (time.perf_counter() - started) * 1000
+                samples["jpeg_ms"].append(encode_ms)
+                cooldown = huffman_cooldown(encode_ms, cooldown)
+                if flags != MODE_SKIP:
+                    samples["jpeg_bytes_mean"].append(len(blob))
+                    controller.after_encode(len(blob), encode_q.qsize(), send_q.qsize())
                 try:
-                    send_q.put_nowait((index, media_ms, blob))
+                    send_q.put_nowait((index, media_ms, blob, flags))
                 except queue.Full:
                     stats["frames_dropped"] += 1
-                controller.note_queues(encode_q.qsize(), send_q.qsize())
+            except Exception as exc:
+                encode_errors.append(str(exc))
+                stop.set()
             finally:
                 pipeline.release_woven(woven)
 
+    video_bytes_sent = 0
+
     def send_worker() -> None:
+        nonlocal video_bytes_sent
         while True:
             item = send_q.get()
             if item is halt:
                 break
-            index, media_ms, blob = item
+            index, media_ms, blob, flags = item
             assert sender is not None
-            send_ms = sender.send(TYPE_VIDEO, index, media_ms, blob)
-            send_samples.append(send_ms)
+            send_ms = sender.send(kind, index, media_ms, prefix + blob, flags)
+            samples["send_latency_ms"].append(send_ms)
             stats["frames_sent"] += 1
-            controller.after_send(send_ms, send_q.qsize())
+            video_bytes_sent += len(blob)
+            controller.after_send(send_ms, send_q.qsize(), len(blob))
 
     encoder = None
     sender_thread = None
@@ -424,6 +554,7 @@ def stream_clip(
     status_poller = None
     wall_start = time.perf_counter()
     sender_rate = RateWindow()
+    byte_rate = RateWindow()
     painted_rate = RateWindow()
     status_poller = StatusPoller(options.host, options.status_port)
 
@@ -432,11 +563,21 @@ def stream_clip(
         receiver = status_poller.snapshot()
         stats["sender_fps"] = sender_rate.update(now, int(stats["frames_sent"]))
         painted = receiver.get("painted")
-        if painted is not None:
+        if "decoded_fps" in receiver:
+            stats.update({key: receiver[key] for key in RECEIVER_KEYS if key in receiver})
+            stats["paint_gap"] = receiver["received"] - receiver["painted"]
+        elif painted is not None:
             stats["painted_fps"] = painted_rate.update(now, int(painted))
         stats["jpeg_quality"] = controller.current()
-        stats["jpeg_bytes_mean"] = (sum(jpeg_sizes) / len(jpeg_sizes)) if jpeg_sizes else 0.0
-        stats["send_latency_ms"] = (sum(send_samples) / len(send_samples)) if send_samples else 0.0
+        stats["video_sent_mbps"] = byte_rate.update(now, video_bytes_sent) * 8 / 1_000_000
+        stats["video_budget_mbps"] = controller.effective_mbps()
+        stats["video_target_mbps"] = controller.video_mbps
+        stats["video_demand_mbps"] = controller.rolling_bytes() * FPS * 8 / 1_000_000 if samples["jpeg_ms"] else 0.0
+        for key, values in samples.items():
+            snapshot = tuple(values)
+            stats[key] = sum(snapshot) / len(snapshot) if snapshot else 0.0
+        stats["encode_queue"] = encode_q.qsize()
+        stats["send_queue"] = send_q.qsize()
         if receiver.get("audio_packets") is not None:
             stats["receiver_audio_packets"] = int(receiver.get("audio_packets") or 0)
         if audio_error["text"]:
@@ -465,7 +606,9 @@ def stream_clip(
             audio_thread.start()
             loop_index = 0
             while not stop.is_set():
+                started = time.perf_counter()
                 frame = stream.read()
+                samples["read_ms"].append((time.perf_counter() - started) * 1000)
                 if frame is None:
                     break
                 try:
@@ -476,18 +619,22 @@ def stream_clip(
                         now = time.perf_counter() - clock[0]
                     if now > media_s + (1.0 / FPS):
                         stats["frames_skipped"] += 1
+                        if hybrid_state is not None:
+                            hybrid_state.request_refresh()
                         frame_index += 1
                         loop_index += 1
                         continue
                     offset_x, focus, depth, ease, _volume_db, zoom = options.read_live()
-                    pipeline.set_controls(offset_x=offset_x, focus=focus, depth=depth, ease=ease, zoom=zoom)
+                    source, transmission = options.resolutions()
+                    if aligned or hybrid:
+                        transmission = 100
+                    pipeline.set_controls(offset_x=offset_x, focus=focus, depth=depth, ease=ease,
+                                          zoom=zoom, source_percent=source)
                     woven = pipeline.render(frame)
-                    try:
-                        encode_q.put_nowait((frame_index, int(media_s * 1000), woven))
-                    except queue.Full:
-                        pipeline.release_woven(woven)
-                        stats["frames_dropped"] += 1
-                    controller.note_queues(encode_q.qsize(), send_q.qsize())
+                    for key, value in pipeline.timings.items():
+                        samples[key].append(value)
+                    pending.append((frame_index, int(media_s * 1000), transmission))
+                    enqueue(woven)
                     elapsed = time.perf_counter() - wall_start
                     if elapsed - last_stats >= 0.25:
                         publish("streaming")
@@ -496,6 +643,8 @@ def stream_clip(
                     loop_index += 1
                 finally:
                     stream.release(frame)
+            if pending and not stop.is_set():
+                enqueue(pipeline.weaver.drain())
             stop_audio.set()
             if stream is not None:
                 stream.close()
@@ -518,6 +667,8 @@ def stream_clip(
             sender_thread.join(timeout=2)
         if audio_thread is not None:
             audio_thread.join(timeout=2)
+        if encode_errors:
+            raise StreamError("JPEG encoding failed: " + encode_errors[0])
         stats["wall_s"] = time.perf_counter() - wall_start
         if stop.is_set():
             publish("stopped")

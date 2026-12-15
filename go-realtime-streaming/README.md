@@ -4,13 +4,33 @@ This folder streams a video from a host computer to a Looking Glass Go. The host
 
 The host streamer does not upload files and does not start or stop the Go process. Those steps use the scripts in this folder, or a copy of `go/` on the Go media volume. Streaming itself uses TCP and UDP only. SSH is optional.
 
+## JPEG profiles for hardware testing
+
+Choose **Encoding** before starting a stream. The CLI uses `--jpeg-mode`. Pillow is a host dependency for the custom profiles.
+
+| GUI | CLI | Go requirement |
+|---|---|---|
+| Standard JPEG (default) | `standard` | Existing listener |
+| Standard JPEG, aligned | `aligned` | Updated listener with the native painter |
+| Custom tables only | `tables` | Existing listener |
+| Lenticular JPEG (experimental) | `lenticular` | Updated listener with the native painter |
+| Hybrid (experimental) | `hybrid` | Rebuilt painter advertising `hybrid_v1` |
+
+For either aligned mode, stop the existing listener, upload the updated Go folder including both ARM libraries, and start it again. Use the supplied stop, upload and start scripts in that order. Load the display's real `visual.json` on the host. The host samples the view-selection shader and selects blue and red offsets independently within six rows of green. The status area shows the offsets. With a placeholder or zero offsets, Lenticular JPEG uses custom tables alone and Standard JPEG, aligned uses an ordinary standard JPEG. Both modes check receiver support before opening a stream. Transmission stays at 100% because the row offsets refer to physical panel coordinates. Pillow is required only for the custom profiles.
+
+Start at depth 200, source 100%, transmission 100%, minimum Auto, maximum 100 and 33.6 Mbps (175 KB per frame). Compare the same scene across the four modes. Watch Painted FPS, Pending, Late, paint time and color fringing at the top and bottom edges. The custom modes start at a bandwidth-dependent quality and allow Auto to drop to 1. Standard JPEG and Standard JPEG, aligned keep the standard Auto floor of 15. Explicit floors still apply. Quality numbers are not directly comparable between quantization profiles. The encoded JPEGs are independently decodable and no previous frame is needed.
+
+To separate alignment from the custom tables, set both quality sliders to 40 and run the same clip in all four modes. Read JPEG Size, Sent, Need at 24 FPS, JPEG, Send Latency, Decode, and Paint. Those numbers are already on the status panel.
+
+Hybrid keeps those standard JPEG tables and asks the Go to reuse the framebuffer. A still frame sends an empty skip. A small change sends one JPEG of the 32×32 tiles that moved, plus a 450-byte bitmap. Continuous motion can send a residual JPEG centered at 128. A full frame still goes out on the first frame, every 24 frames, after a skipped source frame, and whenever a partial packet would be larger. The status line shows which of those four the last packet used. Rebuild `align32.so` and `align64.so` from `go/align.c` before expecting `hybrid_v1`. An older listener just receives full frames.
+
 ## Layout
 
 - `server/go_realtime_streaming/` — host CLI, GUI, weave path, and discovery
 - `go/` — listener files that run on a standard Go
 - `upload_go_server.*`, `start_go_server.*`, `stop_go_server.*` — copy, start, and stop helpers for POSIX shells, PowerShell, and `cmd`
 - `gui_start.bat`, `gui_start.ps1`, `gui_start.sh` — open the host streaming window from this folder's `.venv`
-- `.env.example` — local SSH settings template. Copy it to `.env` and fill in the Go values.
+- `.env.example` — local SSH and quilt-export settings. Copy it to `.env` and fill in the Go values.
 - `go_ssh.ps1`, `go_ssh.sh`, `go_ssh_askpass.cmd`, `go_ssh_askpass.sh` — shared `.env` loading and SSH helpers
 - `pyproject.toml` — package file for this folder only
 
@@ -46,19 +66,19 @@ Then install the parent GoDepthV2 package and this streamer into that environmen
 
 ```bash
 python -m pip install --upgrade pip
-python -m pip install -e ..
+python -m pip install -e "..[weave]"
 python -m pip install -e .
 ```
 
-The parent package supplies `godepthv2`. The default checkpoint is `../weights/godepth-v2.pt`. Keep `.venv/` local; Git already ignores it.
+The parent package supplies `godepthv2`. `..[weave]` installs Cython and Numba. Cython compiles `godepthv2.cy_views` from `../src/godepthv2/cy_views.pyx` at that install. Without Cython the parent package still installs, and the crop and flip path stays in Python. The default checkpoint is `../weights/godepth-v2.pt`. Keep `.venv/` local; Git already ignores it.
 
-If PowerShell blocks `Activate.ps1`, run the same commands with `.venv\Scripts\python.exe`. After activation, `go-realtime-streaming` and `go-realtime-streaming-gui` are on `PATH`.
+If PowerShell blocks `Activate.ps1`, run the same commands with `.venv\Scripts\python.exe`. After activation, `go-realtime-streaming`, `go-realtime-streaming-gui`, and `godepth-export` are on `PATH`. `godepth-export photo.jpg --output quilt.png` writes one quilt. `godepth-export clip.mp4 --output quilt.mp4` writes a quilt video and copies the source audio when the file has a track.
 
 The host also needs `ffmpeg` and `ffprobe` on `PATH`. The window checks for them at startup and stops with a message if either one is missing. A plain `pip install torch` on Windows installs the CPU build.
 
 Depth uses CUDA when that GPU is present, and Apple MPS on a Mac. The stats table shows `CUDA`, `MPS`, or `Off`. The weave path stays on OpenGL through `moderngl`.
 
-Optional splat acceleration:
+Optional Numba splat acceleration, installed into this package. Cython is part of the parent `weave` extra above, not this extra.
 
 ```bash
 python -m pip install -e ".[fast]"
@@ -136,7 +156,7 @@ sh /LKG/realtime-streaming/start_listener.sh
 sh /LKG/realtime-streaming/stop_listener.sh
 ```
 
-The listener waits. It does not take the panel until a video connection arrives. `go/config.json` holds the listen ports and the audio device, so those values can be changed from the SD card or USB stick. Playback opens the USB 3.5 mm adapter when that card is present. When the adapter is unplugged, playback opens the HDMI headphone output.
+The listener waits. It does not take the panel until a video connection arrives. `go/config.json` holds the listen ports, so those values can be changed from the SD card or USB stick. Playback opens the USB 3.5 mm adapter by its card id, `Device`. When the adapter is unplugged, playback opens the HDMI headphone output, `ahubhdmi`. Set `audio_device` in that file only when neither card is present.
 
 The host sends the first audio track this ffmpeg can decode, as 48 kHz stereo. An iPhone clip whose first track is Apple spatial audio (APAC) uses the stereo AAC track in the same file. If none of the tracks can be decoded, the status bar names those codecs and the picture still streams.
 
@@ -169,7 +189,11 @@ If `--host` is omitted, the CLI broadcasts UDP `DISC` on port 8059 and uses the 
 - `--depth` 0–200, default 150. Gain is `depth / 200`. Depth 200 is the full Go shift.
 - `--depth-ease` 0–100, default 80. Zero keeps a straight line. Higher values keep the shift at the focus and reduce it in front of and behind the focus.
 - `--volume-db` default `-18`
-- `--min-jpeg-quality` lowest JPEG quality from 1 to 40. Omit it to leave quality automatic.
+- `--min-jpeg-quality` lowest JPEG quality up to the current maximum. Omit for Auto.
+- `--source-percent` view resolution from 50 to 100 (default 100).
+- `--transmission-percent` JPEG resolution preset of 50, 53, 62, 80, 89 or 100 (default 100).
+- `--max-video-mbps` adaptive video target from 1 to 120 Mbps (default 38.4).
+- `--max-jpeg-quality` highest JPEG quality from 1 to 100 (default 40).
 - `--checkpoint` default `../weights/godepth-v2.pt`
 
 The CLI connects to the already-running listener and streams until the clip ends or Ctrl+C. If the listener is not running, the connection is refused, or discovery finds no Go, the CLI prints the error and exits.
@@ -214,7 +238,7 @@ The host does not need to keep sending frames between clips. When a stream ends,
 
 The calibration row shows the selected file, a file button, and **Clear**. Clear returns to the built-in placeholder. A calibration change is used the next time a clip is sent. The window remembers the last video and the last calibration file, including a file that was dropped in. Clear forgets the calibration file. A remembered file is loaded again the next time the window opens, if that file is still there.
 
-Zoom and X Position are under **Live**. `1.0` fits the video width to the frame. A new video starts at the zoom where the top and bottom of the video meet the top and bottom of the frame. Zoom and X Position apply on the next frame. Zoom keeps the current X center. Auto Focus, Depth, Depth Ease, and Volume are also under **Live**. Those apply on the next frame or audio packet. **Min JPEG Quality** is under Volume and starts on Auto. Auto keeps the built-in floor of 15. A set value is the lowest quality the encoder may use, and it applies on the next frame. **Loop** is under that slider and starts enabled. When the clip finishes, it starts again from the beginning. Stop still ends the stream.
+Zoom and X Position are under **Live**. `1.0` fits the video width to the frame. A new video starts at the zoom where the top and bottom of the video meet the top and bottom of the frame. Zoom and X Position apply on the next frame. Zoom keeps the current X center. Auto Focus, Depth, Depth Ease, and Volume are also under **Live**. Those apply on the next frame or audio packet. **Min JPEG Quality** is under Volume and starts on Auto. Auto uses 15 for Standard JPEG and 1 for custom profiles. A set value is the lowest quality the encoder may use, and it applies on the next frame. **Max JPEG Quality** starts at 40 and can be raised to 100 during playback. The controller only raises quality when bandwidth permits. Lowering the maximum also caps the minimum, including Auto. Set both sliders to the same value to test fixed quality. High fixed values can cause dropped frames. **Max Video Bandwidth** sets the live video target in 0.1 Mbps increments. The encoder adjusts JPEG quality to approach the target. Individual frames and a high JPEG minimum can exceed it. Allow extra bandwidth for audio and network overhead. **Loop** is below the resolution sliders and starts enabled. When the clip finishes, it starts again from the beginning. Stop still ends the stream.
 
 A table under the live controls shows the stream statistics and keeps the last values after the clip stops:
 
@@ -238,7 +262,21 @@ The default model is GoDepthV2. Each kept frame follows this path:
 5. Sample that array with `sampler2DArray` linear filtering onto the 1440×2560 weave.
 6. Encode one adaptive 4:2:0 JPEG per frame.
 
-The adaptive controller uses a 45.4 Mbps ceiling, a 1.54 Mbps audio reserve, a 38.4 Mbps / 200,000-byte target, quality 15–40, a start quality of 35, and a 12-frame window. It drops or raises quality from rolling JPEG size, send latency, and queue occupancy.
+Restart the host app after updating. The streamer defaults to passive OpenMP waiting, zero Intel OpenMP block time, and half the logical CPU count (at least one and at most six Numba workers). Set `OMP_WAIT_POLICY`, `KMP_BLOCKTIME`, or `NUMBA_NUM_THREADS` before launch to override these defaults. CUDA inference also caps Torch CPU threads at two.
+
+Update and restart the Go listener to enable receiver diagnostics and event-driven painting. Older listeners still work with host-side FPS estimates. The updated listener measures receive, decode and paint rates over the last five seconds using event timestamps. Decode time is per JPEG across four parallel workers. Paint time measures the framebuffer copy. Pending counts queued, decoding and decoded frames awaiting display. Received minus painted also includes failed frames. Late counts gaps between paints longer than 62.5 ms since the stream began. A gap can originate anywhere in the stream.
+
+Both resolution sliders start at 100% and apply during playback. **Source Resolution** downsamples each of the 66 views independently after depth estimation and splatting. Try 75% with transmission at 100% to soften detail while keeping the weave aligned to the panel.
+
+**Transmission Resolution** downsamples the finished weave before JPEG compression. The slider shows the rounded percentage and exact JPEG dimensions. Its six presets correspond to TurboJPEG scaling factors that fill the existing 1440 x 2560 framebuffer during decode. Start at 89% or 80% with source at 100%. Reduced transmission can cause ghosting or weaken depth. Restore 100% if that happens or if the decoder on your Go does not scale correctly. Check Painted FPS as scaled decode can cost more CPU.
+
+Playback stays at 24 FPS. The default OpenGL path reuses a CPU readback buffer. To try overlapping readback with rendering, select **Async GPU readback** before starting a stream or pass `--async-readback` on the command line. This adds one frame of video delay (about 42 ms) and uses two extra GPU buffers (about 21 MiB total at 1440 x 2560). Leave it off if memory is tight or audio sync suffers.
+
+The live timings average up to 120 recent samples per stage. Read wait measures time waiting for prefetched video. Depth includes disparity shaping, Views includes packing, and Weave includes upload, drawing, readback and flipping. In async mode the weave time includes collecting the previous frame. JPEG and network sends run on separate threads, so their times overlap rendering. Queue counts show current occupancy out of two slots each. Compare skipped and dropped frames and Painted FPS on the Go when testing both modes.
+
+The encoder optimizes JPEG Huffman tables per frame. Those tables are about a fifth smaller than the JPEG standard tables at the same pixels, and building them costs a few milliseconds. A frame already waiting does not turn that off. The encoder uses the standard tables for one second only after a single encode takes longer than a whole frame. Higher depth can still lower the adaptive quality because adjacent woven pixels sample more widely displaced views, even where the splat has no holes.
+
+The adaptive controller uses a default video target of 38.4 Mbps (200,000 bytes per frame at 24 FPS), default quality 15–40, a standard start quality of 35, and a three-frame JPEG size average. **Sent** measures JPEG payloads accepted by the host TCP socket over the same five-second window as Sender FPS. Socket buffering can temporarily make this differ from the rate received on the Go. **Need at 24 FPS** projects the current JPEG sizes to full speed. **Budget** shows the lower of the slider target and the temporary limit learned during sustained slow sends. The controller gradually probes for more capacity after congestion. All three values exclude audio and protocol overhead. A forced JPEG minimum can exceed the budget and reduce FPS. The controller allows a 2% tolerance around the target and samples queue occupancy before enqueueing the current JPEG. Slow sends can still force immediate reductions.
 
 Video uses TCP port 8766. Audio uses TCP port 8767. The listener status port is 8768.
 

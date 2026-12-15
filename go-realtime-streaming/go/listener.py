@@ -20,11 +20,13 @@ import socket
 import subprocess
 import threading
 import time
+from collections import deque
 from multiprocessing import shared_memory
 from pathlib import Path
 
 import display
-from protocol import TYPE_AUDIO, TYPE_END, TYPE_VIDEO, recv_packet
+import reconstruct
+from protocol import ROW_SHIFTS, TYPE_ALIGNED, TYPE_AUDIO, TYPE_END, TYPE_VIDEO, recv_packet
 
 HERE = Path(__file__).resolve().parent
 CONFIG_PATH = HERE / "config.json"
@@ -48,6 +50,8 @@ STATUS_LOCK = threading.Lock()
 PLAYBACK_LOCK = threading.Lock()
 PLAYBACK_MS = -1
 STATUS = {
+    "aligned_v1": display.PAINT_ALIGNED is not None,
+    "hybrid_v1": display.SCATTER_TILES is not None and display.PAINT_RESIDUAL is not None,
     "waiting": True,
     "streaming": False,
     "painted": 0,
@@ -119,7 +123,7 @@ def load_config() -> dict:
         "video_port": 8766,
         "audio_port": 8767,
         "status_port": 8768,
-        "audio_device": "hw:2,0",
+        "audio_device": "",
     }
     if CONFIG_PATH.is_file():
         loaded = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
@@ -370,6 +374,34 @@ def play_audio(audio_q: queue.Queue, device: str, report: dict) -> None:
             player.terminate()
 
 
+class ReceiverMetrics:
+    """Measure frame events on the Go, independently of host polling."""
+
+    def __init__(self):
+        self.events = {name: deque(maxlen=240) for name in ("received", "decoded", "painted")}
+        self.decode_ms = deque(maxlen=120)
+        self.paint_ms = deque(maxlen=120)
+        self.late_frames = 0
+
+    def mark(self, name, now):
+        times = self.events[name]
+        if name == "painted" and times and now - times[-1] > 1.5 / 24:
+            self.late_frames += 1
+        times.append(now)
+
+    def snapshot(self, now):
+        fields = {"late_frames": self.late_frames}
+        for name, times in self.events.items():
+            while times and times[0] < now - 5:
+                times.popleft()
+            # Include idle time when a stream stalls between updates.
+            span = max(times[-1], now - 1 / 24) - times[0] if times else 0
+            fields[name + "_fps"] = (len(times) - 1) / span if span > 0 else 0.0
+        for name, samples in (("decode_ms", self.decode_ms), ("paint_ms", self.paint_ms)):
+            fields[name] = sum(samples) / len(samples) if samples else 0.0
+        return fields
+
+
 def serve_stream(
     conn: socket.socket,
     audio_server: socket.socket,
@@ -405,20 +437,20 @@ def serve_stream(
         report["audio_error"] = "audio connection timeout"
 
     reset_playback()
-    frame_media: dict[int, int] = {}
-    started = time.perf_counter()
+    frame_media = {}
+    metrics = ReceiverMetrics()
     packets = queue.Queue()
     audio_q = queue.Queue()
 
     def write_status() -> None:
-        wall = time.perf_counter() - started
-        painted = report["video_painted"]
         set_status(
             waiting=False,
             streaming=True,
-            painted=painted,
-            painted_fps=(painted / wall) if wall else 0.0,
+            painted=report["video_painted"],
+            decoded=report["video_decoded"],
             received=report["video_received"],
+            pending=len(inflight) + len(held) + len(queued),
+            **metrics.snapshot(time.perf_counter()),
             audio_packets=report["audio_packets"],
             message="streaming",
         )
@@ -427,11 +459,11 @@ def serve_stream(
         try:
             while not STOP.is_set():
                 packet = recv_packet(conn)
-                packets.put(packet)
+                packets.put((packet, time.perf_counter()))
                 if packet is None or packet[0] == TYPE_END:
                     break
         except Exception as exc:  # noqa: BLE001 - the parent records a dead reader
-            packets.put(("reset", str(exc)))
+            packets.put((("reset", str(exc)), time.perf_counter()))
 
     def audio_reader() -> None:
         if audio_conn is None:
@@ -441,7 +473,7 @@ def serve_stream(
                 packet = recv_packet(audio_conn)
                 if packet is None or packet[0] == TYPE_END:
                     break
-                kind, _index, media_ms, payload = packet
+                kind, _index, media_ms, payload = packet[:4]
                 if kind == TYPE_AUDIO:
                     report["audio_packets"] += 1
                     audio_q.put((media_ms, payload))
@@ -450,11 +482,22 @@ def serve_stream(
 
     audio_thread = threading.Thread(
         target=play_audio,
-        args=(audio_q, resolve_audio_device(str(config.get("audio_device") or "hw:2,0")), report),
+        args=(audio_q, resolve_audio_device(str(config.get("audio_device") or "")), report),
         daemon=True,
     )
     reader_thread = threading.Thread(target=reader, daemon=True)
     audio_reader_thread = threading.Thread(target=audio_reader, daemon=True)
+
+    def relay_results() -> None:
+        # Wake the same event loop for socket arrivals and completed JPEGs.
+        while True:
+            result = result_q.get()
+            if result is None:
+                return
+            packets.put((("decoded", result), time.perf_counter()))
+
+    relay = threading.Thread(target=relay_results, daemon=True)
+    relay.start()
     audio_thread.start()
     reader_thread.start()
     audio_reader_thread.start()
@@ -467,32 +510,44 @@ def serve_stream(
             )
             if smaller_waiting and not force:
                 break
-            slot, _done_at = held.pop(candidate)
+            slot = held.pop(candidate)
+            media_ms, shifts, mode, bitmap, mosaic_w, mosaic_h = frame_media.pop(candidate)
             raw = memoryview(shm.buf)[slot * BGRX_BYTES : (slot + 1) * BGRX_BYTES]
             try:
-                fb.paint_raw(raw)
+                start = time.perf_counter()
+                if shifts:
+                    fb.paint_aligned(raw, *shifts)
+                elif mode == reconstruct.MODE_RESIDUAL:
+                    fb.paint_residual(raw)
+                elif mode == reconstruct.MODE_TILES:
+                    fb.scatter_tiles(raw, bitmap, mosaic_w, mosaic_h)
+                else:
+                    fb.paint_raw(raw)
             except Exception as exc:  # noqa: BLE001 - keep the last good frame
                 report["paint_error"] = str(exc)
             else:
                 report["video_painted"] += 1
-                note_painted(frame_media.pop(candidate, 0))
+                done = time.perf_counter()
+                metrics.paint_ms.append((done - start) * 1000)
+                metrics.mark("painted", done)
+                note_painted(media_ms)
             del raw
             free_slots.append(slot)
 
-    def take_results() -> None:
-        while True:
-            try:
-                index, slot, _decode_ms, error = result_q.get_nowait()
-            except queue.Empty:
-                break
-            inflight.pop(index, None)
-            if error:
-                report["decode_error"] = error
-                free_slots.append(slot)
-                continue
+    def take_result(result, arrived) -> None:
+        index, slot, decode_ms, error = result
+        inflight.pop(index)
+        if error:
+            report["decode_error"] = error
+            frame_media.pop(index)
+            free_slots.append(slot)
+        else:
             report["video_decoded"] += 1
-            held[index] = (slot, time.perf_counter())
-            paint_ready(False)
+            metrics.mark("decoded", arrived)
+            metrics.decode_ms.append(decode_ms)
+            held[index] = slot
+        # A failed earlier frame also unblocks later successful frames.
+        paint_ready(False)
 
     def submit_ready() -> None:
         while queued and free_slots and len(inflight) < WORKERS and len(held) < WORKERS:
@@ -500,46 +555,80 @@ def serve_stream(
             payload = queued.pop(index)
             slot = free_slots.pop()
             inflight[index] = slot
-            job_q.put((slot, index, payload))
+            if isinstance(payload, tuple):
+                blob, width, height = payload
+                job_q.put((slot, index, blob, width, height))
+            else:
+                job_q.put((slot, index, payload))
 
-    ended = False
+    deadline = None
     last_status = 0.0
     try:
-        while not ended and not STOP.is_set():
-            take_results()
-            submit_ready()
+        while not STOP.is_set():
             now = time.perf_counter()
+            if deadline is not None and (not inflight or now >= deadline):
+                break
             if now - last_status >= 0.25:
                 write_status()
                 last_status = now
             try:
-                packet = packets.get(timeout=0.01)
+                packet, arrived = packets.get(timeout=0.25)
             except queue.Empty:
                 continue
-            if packet is None:
-                break
-            if packet[0] == "reset":
-                report["recv_error"] = packet[1]
-                break
-            kind, index, _media_ms, payload = packet
-            if kind == TYPE_END:
-                ended = True
-                break
-            if kind != TYPE_VIDEO:
+            if packet is None or packet[0] in ("reset", TYPE_END):
+                if packet and packet[0] == "reset":
+                    report["recv_error"] = packet[1]
+                deadline = time.perf_counter() + 3.0
                 continue
-            report["video_received"] += 1
-            frame_media[index] = int(_media_ms)
-            queued[index] = payload
+            if packet[0] == "decoded":
+                take_result(packet[1], arrived)
+            elif packet[0] in (TYPE_VIDEO, TYPE_ALIGNED):
+                kind, index, media_ms, payload = packet[:4]
+                flags = packet[4] if len(packet) >= 5 else 0
+                if kind == TYPE_VIDEO and flags == reconstruct.MODE_SKIP:
+                    report["video_received"] += 1
+                    report["video_painted"] += 1
+                    metrics.mark("received", arrived)
+                    metrics.mark("painted", time.perf_counter())
+                    note_painted(int(media_ms))
+                    continue
+                shifts = None
+                mode = reconstruct.MODE_FULL
+                bitmap = None
+                mosaic_w, mosaic_h = display.SCREEN_W, display.SCREEN_H
+                if kind == TYPE_ALIGNED:
+                    if display.PAINT_ALIGNED is None or len(payload) <= ROW_SHIFTS.size:
+                        raise ValueError("Unsupported or incomplete aligned video packet")
+                    shifts = ROW_SHIFTS.unpack_from(payload)
+                    if max(map(abs, shifts)) > 6:
+                        raise ValueError("Channel shift is outside the supported range")
+                    payload = payload[ROW_SHIFTS.size:]
+                elif flags == reconstruct.MODE_TILES:
+                    if display.SCATTER_TILES is None or len(payload) <= reconstruct.BITMAP_BYTES:
+                        raise ValueError("Unsupported or incomplete tile packet")
+                    bitmap = payload[: reconstruct.BITMAP_BYTES]
+                    payload = payload[reconstruct.BITMAP_BYTES :]
+                    mosaic_w, mosaic_h = reconstruct.mosaic_size(bitmap)
+                    if reconstruct.jpeg_size(payload) != (mosaic_w, mosaic_h):
+                        raise ValueError("Tile JPEG does not match the bitmap")
+                    mode = reconstruct.MODE_TILES
+                elif flags == reconstruct.MODE_RESIDUAL:
+                    if display.PAINT_RESIDUAL is None:
+                        raise ValueError("Unsupported residual packet")
+                    mode = reconstruct.MODE_RESIDUAL
+                report["video_received"] += 1
+                metrics.mark("received", arrived)
+                frame_media[index] = (int(media_ms), shifts, mode, bitmap, mosaic_w, mosaic_h)
+                if mode == reconstruct.MODE_TILES:
+                    queued[index] = (payload, mosaic_w, mosaic_h)
+                else:
+                    queued[index] = payload
             submit_ready()
-        deadline = time.perf_counter() + 3.0
-        while (inflight or held or queued) and time.perf_counter() < deadline:
-            take_results()
-            submit_ready()
-            time.sleep(0.005)
-        take_results()
         paint_ready(True)
         write_status()
     finally:
+        result_q.put(None)
+        relay.join(timeout=1)
         display.stop_workers(job_q, workers)
         audio_q.put(None)
         audio_thread.join(timeout=10)
@@ -644,7 +733,8 @@ def main() -> None:
                     hold_remaining_s=0.0,
                     message="streaming",
                     painted=0,
-                    painted_fps=0.0,
+                    received=0, decoded=0, pending=0,
+                    **ReceiverMetrics().snapshot(time.perf_counter()),
                 )
                 serve_stream(conn, audio_server, config, fb=fb, close_fb=False)
             except Exception as exc:  # noqa: BLE001 - hold the panel so the next send can retry

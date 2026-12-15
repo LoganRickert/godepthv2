@@ -97,7 +97,7 @@ stage_go_upload() {
     src=$1
     stage=$2
     mkdir -p "$stage"
-    for name in listener.py display.py protocol.py config.json start_listener.sh stop_listener.sh README.md; do
+    for name in listener.py display.py reconstruct.py align32.so align64.so protocol.py config.json start_listener.sh stop_listener.sh README.md; do
         case $name in
             *.sh) tr -d '\r' < "$src/$name" > "$stage/$name" ;;
             *) cp "$src/$name" "$stage/$name" ;;
