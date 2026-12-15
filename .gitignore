@@ -46,3 +46,4 @@ paper/build/
 # Go framebuffer helpers shipped for both Linux ARM ABIs
 !go-realtime-streaming/go/align32.so
 !go-realtime-streaming/go/align64.so
+splits/public.json
