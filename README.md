@@ -8,6 +8,8 @@ Monocular depth estimation predicts the relative distance of objects within a sc
 
 **Blog Post:** [Teaching a Microcontroller to See in 3D](https://medium.com/@loganrickert/teaching-a-microcontroller-to-see-in-3d-af0f70a40031)
 
+**Demo:** [huggingface.co/spaces/loganrickert/GoDepthV2](https://huggingface.co/spaces/loganrickert/GoDepthV2)
+
 ![A dancer with one arm raised, the large teacher model’s depth map, and GoDepthV2. Bright is near.](paper/final-figures/readme_teaser.png)
 
 *The teacher, Depth Anything V2 Small, and GoDepthV2 on the same photograph. Yellow is nearer.*
