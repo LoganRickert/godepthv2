@@ -37,7 +37,7 @@ class TestQualityFloor(unittest.TestCase):
         controller = QualityController(*options.quality_limits())
         for _ in range(80):
             controller.after_encode(100_000)
-        self.assertEqual(controller.current(), 40)
+        self.assertEqual(controller.current(), 80)
         options.set_live(max_jpeg_quality=75)
         controller.set_limits(*options.quality_limits())
         for _ in range(80):

@@ -6,12 +6,39 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from go_realtime_streaming import stream
+from go_realtime_streaming import cli, pipeline, stream
 from go_realtime_streaming.calibration import DEFAULT_CALIBRATION, weave_uniforms
 from go_realtime_streaming.weave import ArrayWeaver
 
 
 class TestReadback(unittest.TestCase):
+    def test_stream_defaults_and_cli_overrides(self):
+        for backend in ("cuda", "mps", "cpu"):
+            with self.subTest(backend=backend), patch.object(
+                pipeline, "inference_device", return_value=Mock(type=backend)
+            ):
+                expected = backend != "cpu"
+                self.assertEqual(stream.StreamOptions(None, "go").async_readback, expected)
+                parser = cli.build_parser()
+                self.assertEqual(parser.parse_args(["clip"]).async_readback, expected)
+                self.assertTrue(parser.parse_args(["clip", "--async-readback"]).async_readback)
+                self.assertFalse(parser.parse_args(["clip", "--no-async-readback"]).async_readback)
+
+    def test_failed_buffer_probe_releases_buffers_and_falls_back(self):
+        weaver = ArrayWeaver.__new__(ArrayWeaver)
+        weaver._buffers = []
+        weaver._readback = np.zeros((4, 4, 3), np.uint8)
+        weaver.moderngl = Mock(Error=RuntimeError)
+        weaver.context = Mock()
+        buffers = [Mock(), Mock()]
+        weaver.context.buffer.side_effect = buffers
+        weaver.framebuffer = Mock()
+        with self.assertWarnsRegex(RuntimeWarning, "using direct readback"):
+            weaver._prepare_readback()
+        self.assertEqual(weaver._buffers, [])
+        for buffer in buffers:
+            buffer.release.assert_called_once()
+
     def test_pixel_order_and_drain(self):
         uniforms = weave_uniforms(DEFAULT_CALIBRATION)
         uniforms.update(screenSize=(73, 96), pitch=14.0, tilt=-0.15)
@@ -35,6 +62,7 @@ class TestReadback(unittest.TestCase):
             direct.close()
         buffered = ArrayWeaver(uniforms, async_readback=True)
         try:
+            self.assertEqual(len(buffered._buffers), 2)
             for count in (1, 5):
                 self.assertIsNone(buffered.weave_layers(frames[0]))
                 for index in range(1, count):
@@ -71,7 +99,7 @@ class TestReadback(unittest.TestCase):
         ):
             stats = stream.stream_clip(options)
         self.assertEqual([call.args[1:] for call in sender.send.call_args_list],
-                         [(0, 0, b"first"), (1, 41, b"last")])
+                         [(0, 0, b"first", 0), (1, 41, b"last", 0)])
         self.assertGreater(stats["video_sent_mbps"], 0.0)
         self.assertAlmostEqual(stats["video_sent_mbps"] / stats["sender_fps"], 4.5 * 8 / 1_000_000)
         self.assertEqual(stats["weave_ms"], 3.0)

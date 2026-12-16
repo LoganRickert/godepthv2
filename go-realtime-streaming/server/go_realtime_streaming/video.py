@@ -8,11 +8,29 @@ from pathlib import Path
 
 import numpy as np
 
-from godepthv2.geometry import INPUT_H, INPUT_W, resize_rgb, window_origin
+from godepthv2.geometry import INPUT_H, INPUT_W, MARGIN, TILE_W, resize_rgb, window_origin
 
 FPS = 24.0
 MIN_ZOOM = 1.0
+DEFAULT_ZOOM = MIN_ZOOM
+PANEL_ASPECT = 1440 / 2560
 MAX_ZOOM = 8.0
+
+
+def frame_rate(value: str | None) -> float | None:
+    """Parse an ffprobe ratio such as ``30000/1001``. Zero and missing rates are empty."""
+
+    if not value or value in {"0/0", "N/A"}:
+        return None
+    num, _, den = value.partition("/")
+    try:
+        denominator = float(den or 1)
+        numerator = float(num)
+    except ValueError:
+        return None
+    if denominator == 0 or numerator <= 0:
+        return None
+    return numerator / denominator
 
 
 def probe_video(path: Path) -> dict:
@@ -48,6 +66,7 @@ def probe_video(path: Path) -> dict:
     duration = 0.0
     if payload.get("format") and payload["format"].get("duration"):
         duration = float(payload["format"]["duration"])
+    rate = frame_rate(stream.get("avg_frame_rate")) or frame_rate(stream.get("r_frame_rate")) or FPS
     start_s = 0.0
     raw_start = stream.get("start_time")
     if raw_start not in (None, "N/A", ""):
@@ -62,84 +81,81 @@ def probe_video(path: Path) -> dict:
         "rotation": rotation,
         "duration_s": duration,
         "start_s": start_s,
+        "fps": rate,
     }
 
 
-def frame_zoom(width: int, height: int) -> float:
-    """Zoom where the video top and bottom meet the portrait frame.
-
-    Zoom 1.0 is the width fit: the left and right edges of the video meet the
-    left and right edges of the frame. A landscape video is shorter than the
-    frame at that zoom, so the default is higher and crops the sides.
-    """
-
-    if width <= 0 or height <= 0:
+def fit_height_zoom(width: int, height: int) -> float:
+    """Scale the full frame until its top and bottom meet the panel edges."""
+    if height <= 0:
         return MIN_ZOOM
-    return max(MIN_ZOOM, (width * INPUT_H) / (height * INPUT_W))
+    return max(MIN_ZOOM, width / (height * PANEL_ASPECT))
 
 
-def crop_size(width: int, height: int, zoom: float) -> tuple[int, int, bool]:
-    """Source crop for one zoom. The flag is set when the frame needs letterboxing."""
+def _viewport(width: int, height: int, zoom: float | None) -> tuple[int, int]:
+    """Visible panel bounds in source pixels, including any black bars."""
+    scale = DEFAULT_ZOOM if zoom is None else max(MIN_ZOOM, zoom)
+    view_w = max(width, height * PANEL_ASPECT) / scale
+    return max(1, round(view_w)), max(1, round(view_w / PANEL_ASPECT))
 
-    zoom = max(MIN_ZOOM, float(zoom))
-    crop_w = max(1, min(width, int(round(width / zoom))))
-    ideal_h = crop_w * INPUT_H / INPUT_W
-    if ideal_h > height + 1.0:
-        return crop_w, height, True
-    if abs(ideal_h - height) <= 1.0:
-        return crop_w, height, False
-    crop_h = max(1, min(height, int(round(ideal_h))))
-    return crop_w, crop_h, False
+
+def crop_size(width: int, height: int, zoom: float | None) -> tuple[int, int, bool]:
+    """Visible source dimensions and whether the image needs padding."""
+    w, h = _viewport(width, height, zoom)
+    return min(width, w), min(height, h), w > width or h > height
 
 
 def window_travel(width: int, height: int, zoom: float | None = None) -> int:
-    """Return how far the portrait window can slide on the X axis."""
+    """Available horizontal travel of the visible frame."""
+    return width - crop_size(width, height, zoom)[0]
 
-    if zoom is None:
-        zoom = frame_zoom(width, height)
-    crop_w, _crop_h, _letterbox = crop_size(width, height, zoom)
-    return max(width - crop_w, 0)
+
+def _framing(frame, offset_x, zoom):
+    height, width = frame.shape[:2]
+    w, h = _viewport(width, height, zoom)
+    x, y = window_origin(width, height, min(width, w), min(height, h), x=offset_x)
+    return x, y, w, h
 
 
 def extract_window(frame: np.ndarray, offset_x: int | None = None, zoom: float | None = None) -> np.ndarray:
-    """Crop the portrait window and resize it to the network input.
-
-    ``offset_x`` is the left edge in source pixels. ``None`` centers the window.
-    ``zoom`` of ``None`` uses the height fit. Zoom 1.0 fits the full width.
-    A crop shorter than the frame is letterboxed so the video is not stretched.
-    """
-
+    """Fit the visible tile first, then supply extra context for parallax."""
     height, width = frame.shape[:2]
-    if zoom is None:
-        zoom = frame_zoom(width, height)
-    crop_w, crop_h, letterbox = crop_size(width, height, zoom)
-    x, y = window_origin(width, height, crop_w, crop_h, x=offset_x)
-    crop = frame[y : y + crop_h, x : x + crop_w]
-    if not letterbox:
-        return resize_rgb(crop, INPUT_W, INPUT_H)
-    fitted_h = max(1, min(INPUT_H, int(round(INPUT_W * crop_h / crop_w))))
-    fitted = resize_rgb(crop, INPUT_W, fitted_h)
-    canvas = np.zeros((INPUT_H, INPUT_W, 3), dtype=np.uint8)
-    top = max(0, (INPUT_H - fitted_h) // 2)
-    canvas[top : top + fitted_h] = fitted
-    return canvas
+    x, y, w, h = _framing(frame, offset_x, zoom)
+    visible_w = min(width, w)
+    visible_h = min(height, h)
+    out_w = max(1, round(TILE_W * visible_w / w))
+    out_h = max(1, round(INPUT_H * visible_h / h))
+    top = (INPUT_H - out_h) // 2
+    left = MARGIN + (TILE_W - out_w) // 2
+    window = np.zeros((INPUT_H, INPUT_W, 3), dtype=np.uint8)
+    rows = window[top:top + out_h]
+    crop = frame[y:y + visible_h]
+    rows[:, left:left + out_w] = resize_rgb(crop[:, x:x + visible_w], out_w, out_h)
+    if w <= width:
+        # Use real neighboring pixels where possible. Replicate the outermost
+        # column only where a view would otherwise sample outside the source.
+        margin = max(1, round(w * MARGIN / TILE_W))
+        right = x + visible_w
+        rows[:, :MARGIN] = rows[:, MARGIN:MARGIN + 1]
+        rows[:, -MARGIN:] = rows[:, -MARGIN - 1:-MARGIN]
+        for start, end, edge in ((max(0, x - margin), x, MARGIN),
+                                 (right, min(width, right + margin), MARGIN + TILE_W)):
+            if end > start:
+                count = max(1, round((end - start) * MARGIN / margin))
+                dest = edge - count if end == x else edge
+                rows[:, dest:dest + count] = resize_rgb(crop[:, start:end], count, out_h)
+    return window
 
 
 def preview_frame(frame: np.ndarray, offset_x: int | None = None, zoom: float | None = None) -> np.ndarray:
-    """Return the portrait region the stream will send, at source resolution."""
-
-    height, width = frame.shape[:2]
-    if zoom is None:
-        zoom = frame_zoom(width, height)
-    crop_w, crop_h, letterbox = crop_size(width, height, zoom)
-    x, y = window_origin(width, height, crop_w, crop_h, x=offset_x)
-    crop = np.ascontiguousarray(frame[y : y + crop_h, x : x + crop_w])
-    if not letterbox:
-        return crop
-    canvas_h = max(crop_h, int(round(crop_w * INPUT_H / INPUT_W)))
-    canvas = np.zeros((canvas_h, crop_w, 3), dtype=np.uint8)
-    top = max(0, (canvas_h - crop_h) // 2)
-    canvas[top : top + crop_h] = crop
+    """Show the panel framing without the hidden parallax margins."""
+    x, y, w, h = _framing(frame, offset_x, zoom)
+    crop = frame[y:y + h, x:x + w]
+    dh, dw = h - crop.shape[0], w - crop.shape[1]
+    if not dh and not dw:
+        return np.ascontiguousarray(crop)
+    canvas = np.zeros((h, w, 3), dtype=np.uint8)
+    canvas[dh // 2:dh // 2 + crop.shape[0], dw // 2:dw // 2 + crop.shape[1]] = crop
     return canvas
 
 
@@ -174,34 +190,31 @@ def first_frame(path: Path) -> np.ndarray:
 
 
 class PacedStream:
-    """Decode display-oriented RGB frames at a fixed frame rate."""
+    """Decode display-oriented RGB frames.
 
-    def __init__(self, path: Path, width: int, height: int, fps: float = FPS) -> None:
+    ``fps`` resamples the clip, which is what the live 24 fps stream wants.
+    ``None`` keeps every source frame for an offline export.
+    """
+
+    def __init__(self, path: Path, width: int, height: int, fps: float | None = FPS) -> None:
         self.width = width
         self.height = height
         self.frame_bytes = width * height * 3
         self._pool = [np.empty((height, width, 3), np.uint8) for _ in range(6)]
         self._free = list(self._pool)
-        self.proc = subprocess.Popen(
-            [
-                "ffmpeg",
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-nostdin",
-                "-i",
-                str(path),
-                "-vf",
-                f"fps={fps:g}",
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "rgb24",
-                "pipe:1",
-            ],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
+        command = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-i",
+            str(path),
+        ]
+        if fps is not None:
+            command.extend(["-vf", f"fps={fps:g}"])
+        command.extend(["-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"])
+        self.proc = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def read(self) -> np.ndarray | None:
         """Return the next RGB frame, or None at the end of the clip."""
@@ -264,20 +277,29 @@ class PrefetchStream:
 
         self.stream = stream
         self.frames: queue.Queue = queue.Queue(maxsize=2)
+        self.closed = threading.Event()
         self.error: BaseException | None = None
         self.thread = threading.Thread(target=self._run, name="decode-prefetch", daemon=True)
         self.thread.start()
 
     def _run(self) -> None:
-        try:
-            while True:
+        import queue
+
+        # Switching clips while paused can leave the prefetch queue full.
+        while not self.closed.is_set():
+            try:
                 frame = self.stream.read()
-                self.frames.put(frame)
-                if frame is None:
+            except BaseException as exc:  # noqa: BLE001 - propagate reader error to consumer
+                self.error = exc
+                frame = None
+            while not self.closed.is_set():
+                try:
+                    self.frames.put(frame, timeout=0.1)
                     break
-        except BaseException as exc:  # noqa: BLE001 - propagate reader error to consumer
-            self.error = exc
-            self.frames.put(None)
+                except queue.Full:
+                    continue
+            if frame is None:
+                return
 
     def read(self):
         """Return the next prefetched frame."""
@@ -295,5 +317,6 @@ class PrefetchStream:
     def close(self) -> None:
         """Stop the decoder and wait for the prefetch thread."""
 
+        self.closed.set()
         self.stream.close()
         self.thread.join(timeout=2)

@@ -158,6 +158,52 @@ def restore_player() -> None:
     subprocess.run(["systemctl", "start", "odradeck"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+# The Go's hardware service sends these commands to the stock player.
+# Only media controls are relayed, on the reverse side of the video socket.
+BUTTONS = {b"PLPA": b"T", b"PLAY": b"P", b"PAUS": b"S", b"NEXT": b"N", b"PREV": b"B"}
+
+
+def relay_buttons(conn, done, path=Path("/tmp/odradecksock")):
+    """Stand in for the stopped stock player for one streaming session."""
+    if not hasattr(socket, "AF_UNIX"):
+        return
+    owned = None
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as controls:
+            if path.is_socket():
+                # An unclean stock player shutdown can leave a stale socket.
+                with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as probe:
+                    try:
+                        probe.connect(str(path))
+                    except ConnectionRefusedError:
+                        path.unlink()
+                    else:
+                        return
+            controls.bind(str(path))
+            owned = path.stat().st_ino
+            controls.settimeout(0.1)
+            while not done.is_set() and not STOP.is_set():
+                try:
+                    raw, client = controls.recvfrom(128)
+                except socket.timeout:
+                    continue
+                command = raw.rstrip(b"\x00\r\n")
+                code = BUTTONS.get(command)
+                if client:
+                    try:
+                        controls.sendto(b"1" if code or command == b"CMDSTATEQUERY" else b"0", client)
+                    except OSError:
+                        pass
+                if code:
+                    conn.sendall(code)
+    except OSError as exc:
+        if not done.is_set():
+            print("Go buttons unavailable:", exc, flush=True)
+    finally:
+        if owned is not None and path.is_socket() and path.stat().st_ino == owned:
+            path.unlink(missing_ok=True)
+
+
 def serve_status(bind: str, port: int) -> None:
     """Answer status polls with one JSON line per connection."""
 
@@ -229,11 +275,8 @@ def audio_action(
 ) -> str:
     """Decide whether one audio chunk should wait, play, or be dropped.
 
-    Nothing plays before the first frame. After that, audio follows the painted
-    media clock for the whole stream. Chunks more than one chunk behind the
-    picture are dropped. Chunks more than one chunk ahead are held. The aplay
-    buffer delay is added so the sample that reaches the speaker matches the
-    frame on the panel, not the sample just written.
+    Compare the packet with the last painted frame plus the speaker buffer.
+    AudioSync filters transient differences during continuous playback.
     """
 
     if painted_ms < 0:
@@ -244,6 +287,42 @@ def audio_action(
     if chunk_ms > target + slack_ms:
         return "wait"
     return "play"
+
+
+class AudioSync:
+    """Keep PCM continuous through short bursts of video or network jitter."""
+
+    def __init__(self):
+        self.direction = None
+        self.count = 0
+
+    def decide(self, chunk_ms, painted_ms, started, backlog):
+        if not started or painted_ms < 0:
+            self.count = 0
+            return audio_action(chunk_ms, painted_ms, started)
+
+        action = audio_action(chunk_ms, painted_ms, True, slack_ms=2 * AUDIO_CHUNK_MS)
+        if action == "play" or action != self.direction:
+            self.count = 0
+        self.direction = action
+        if action == "play":
+            return action
+
+        # A large clock jump needs immediate correction. Otherwise require
+        # three consecutive chunks drifting in the same direction.
+        if abs(chunk_ms - audio_target_ms(painted_ms)) < 6 * AUDIO_CHUNK_MS:
+            self.count += 1
+            if self.count < 3:
+                return "play"
+            # Dropping the only available packet creates a gap without
+            # catching up. Wait for a replacement to be queued first.
+            if action == "drop" and not backlog:
+                return "play"
+
+        # A held packet is checked repeatedly until the picture catches up.
+        # After a drop, collect fresh evidence before dropping another.
+        self.count = 3 if action == "wait" else 0
+        return action
 
 
 def aplay_error(player: subprocess.Popen) -> str:
@@ -258,13 +337,14 @@ def aplay_error(player: subprocess.Popen) -> str:
     return f"aplay exited {player.returncode}"
 
 
-def play_audio(audio_q: queue.Queue, device: str, report: dict) -> None:
+def play_audio(audio_q: queue.Queue, device: str, report: dict, session_done: threading.Event) -> None:
     """Play queued PCM chunks through ``aplay``."""
 
     player = None
     played = 0
     started = False
     pending = None
+    sync = AudioSync()
     last_painted = -1
     realigning = False
 
@@ -283,19 +363,11 @@ def play_audio(audio_q: queue.Queue, device: str, report: dict) -> None:
                 player.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 player.kill()
+                player.wait()
         player = None
 
     try:
-        while True:
-            painted = playback_ms()
-            if audio_looped(painted, last_painted):
-                started = False
-                realigning = True
-                stop_aplay()
-                if pending is not None and pending[0] > painted + AUDIO_LOOP_AHEAD_MS:
-                    report["audio_dropped"] = int(report.get("audio_dropped") or 0) + 1
-                    pending = None
-            last_painted = painted
+        while not session_done.is_set() and not STOP.is_set():
             if pending is None:
                 try:
                     pending = audio_q.get(timeout=0.05)
@@ -305,16 +377,22 @@ def play_audio(audio_q: queue.Queue, device: str, report: dict) -> None:
                     continue
             if pending is None:
                 break
+            painted = playback_ms()
+            if audio_looped(painted, last_painted):
+                started = False
+                realigning = True
+                stop_aplay()
+            last_painted = painted
             media_ms, payload = pending
             if realigning and media_ms > painted + AUDIO_LOOP_AHEAD_MS:
                 report["audio_dropped"] = int(report.get("audio_dropped") or 0) + 1
                 pending = None
                 continue
-            action = audio_action(int(media_ms), painted, started)
+            action = sync.decide(int(media_ms), painted, started, backlog=not audio_q.empty())
             if action == "wait":
                 if STOP.is_set():
                     return
-                time.sleep(0.005)
+                session_done.wait(0.005)
                 continue
             pending = None
             if action == "drop":
@@ -370,8 +448,8 @@ def play_audio(audio_q: queue.Queue, device: str, report: dict) -> None:
     except Exception as exc:  # noqa: BLE001 - keep the listener alive after an audio error
         report["audio_error"] = str(exc)
         print("audio error", report["audio_error"], flush=True)
-        if player is not None and player.poll() is None:
-            player.terminate()
+    finally:
+        stop_aplay()
 
 
 class ReceiverMetrics:
@@ -441,6 +519,7 @@ def serve_stream(
     metrics = ReceiverMetrics()
     packets = queue.Queue()
     audio_q = queue.Queue()
+    session_done = threading.Event()
 
     def write_status() -> None:
         set_status(
@@ -452,6 +531,9 @@ def serve_stream(
             pending=len(inflight) + len(held) + len(queued),
             **metrics.snapshot(time.perf_counter()),
             audio_packets=report["audio_packets"],
+            audio_dropped=report.get("audio_dropped", 0),
+            audio_played_bytes=report.get("audio_played_bytes", 0),
+            audio_error=report.get("audio_error", ""),
             message="streaming",
         )
 
@@ -482,7 +564,7 @@ def serve_stream(
 
     audio_thread = threading.Thread(
         target=play_audio,
-        args=(audio_q, resolve_audio_device(str(config.get("audio_device") or "")), report),
+        args=(audio_q, resolve_audio_device(str(config.get("audio_device") or "")), report, session_done),
         daemon=True,
     )
     reader_thread = threading.Thread(target=reader, daemon=True)
@@ -627,6 +709,9 @@ def serve_stream(
         paint_ready(True)
         write_status()
     finally:
+        # A pending chunk may be ahead of the final painted frame forever.
+        # A queue sentinel alone cannot wake the worker in that state.
+        session_done.set()
         result_q.put(None)
         relay.join(timeout=1)
         display.stop_workers(job_q, workers)
@@ -736,7 +821,14 @@ def main() -> None:
                     received=0, decoded=0, pending=0,
                     **ReceiverMetrics().snapshot(time.perf_counter()),
                 )
-                serve_stream(conn, audio_server, config, fb=fb, close_fb=False)
+                buttons_done = threading.Event()
+                buttons = threading.Thread(target=relay_buttons, args=(conn, buttons_done), daemon=True)
+                buttons.start()
+                try:
+                    serve_stream(conn, audio_server, config, fb=fb, close_fb=False)
+                finally:
+                    buttons_done.set()
+                    buttons.join(timeout=1)
             except Exception as exc:  # noqa: BLE001 - hold the panel so the next send can retry
                 print("stream error", exc, flush=True)
                 set_status(message=str(exc))

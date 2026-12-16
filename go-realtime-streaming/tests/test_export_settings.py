@@ -9,7 +9,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from go_realtime_streaming.dotenv import EXPORT_ENV_KEYS, merged_export_env
-from go_realtime_streaming.export import resolve_export_settings
+from go_realtime_streaming.export import DEFAULT_CRF, PLAYER_SIZE, export_video_command, resolve_export_settings
+from go_realtime_streaming.video import frame_rate
 
 
 class EnvGuard:
@@ -79,6 +80,20 @@ class TestExportSettings(unittest.TestCase):
         settings = resolve_export_settings(namespace(), env)
         self.assertEqual(settings.zoom, 2.5)
         self.assertEqual(settings.calibration, Path("file.json"))
+
+    def test_offline_video_keeps_source_rate_and_raises_h264_quality(self) -> None:
+        self.assertEqual(frame_rate("30000/1001"), 30000 / 1001)
+        self.assertIsNone(frame_rate("0/0"))
+        command = export_video_command(Path("clip.mov"), Path("out.mp4"), 1440, 2560, 29.97, True)
+        self.assertIn("-crf", command)
+        self.assertEqual(command[command.index("-crf") + 1], str(DEFAULT_CRF))
+        self.assertEqual(DEFAULT_CRF, 23)
+        sharper = export_video_command(Path("clip.mov"), Path("out.mp4"), 1440, 2304, 29.97, False, crf=16)
+        self.assertEqual(sharper[sharper.index("-crf") + 1], "16")
+        self.assertEqual(PLAYER_SIZE, (1440, 2304))
+        self.assertNotIn("-vf", command)
+        self.assertEqual(command[command.index("-r") + 1], "29.970000")
+        self.assertIn("clip.mov", command)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Looking Glass Go</title>
+  <style>
+    body { width: 324px; margin: 0; padding: 20px; background: #101329; color: #f6f7ff; font: 14px/1.5 system-ui, sans-serif; }
+    header { display: flex; align-items: center; gap: 10px; font-weight: 600; color: #b8c4ee; }
+    h1 { font-size: 20px; line-height: 1.25; margin: 18px 0 12px; }
+    ol { padding-left: 22px; margin: 0; }
+    li { padding-left: 4px; margin: 8px 0; }
+    li::marker { color: #63eee9; font-weight: bold; }
+    details { margin: 16px 0; color: #bcc5dd; font-size: 12px; overflow-wrap: anywhere; }
+    summary, button { cursor: pointer; }
+    footer { display: flex; gap: 10px; }
+    button { font: inherit; font-weight: 600; border: 0; border-radius: 8px; padding: 9px 14px; background: #282d4b; color: inherit; }
+    #retry { flex: 1; color: #0b1830; background: #64eae5; }
+    button:disabled { opacity: .6; }
+    button:hover { filter: brightness(1.12); }
+  </style>
+  <script src="help.js" defer></script>
+</head>
+<body>
+  <header><img src="icons/go-48.png" width="32" height="32" alt="">Looking Glass Go</header>
+  <main aria-live="polite">
+    <h1 id="heading">Cast couldn’t start</h1>
+    <ol id="steps"></ol>
+    <details><summary>Error details</summary><p id="reason"></p></details>
+  </main>
+  <footer><button id="dismiss">Dismiss</button><button id="retry">Retry on this tab</button></footer>
+</body>
+</html>

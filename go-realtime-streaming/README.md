@@ -4,6 +4,8 @@ This folder streams a video from a host computer to a Looking Glass Go. The host
 
 The host streamer does not upload files and does not start or stop the Go process. Those steps use the scripts in this folder, or a copy of `go/` on the Go media volume. Streaming itself uses TCP and UDP only. SSH is optional.
 
+For YouTube or another browser video, see [Browser Cast](#browser-cast). For a local file, use the [GUI](#gui) or [CLI](#cli).
+
 ## JPEG profiles for hardware testing
 
 Choose **Encoding** before starting a stream. The CLI uses `--jpeg-mode`. Pillow is a host dependency for the custom profiles.
@@ -26,6 +28,7 @@ Hybrid keeps those standard JPEG tables and asks the Go to reuse the framebuffer
 
 ## Layout
 
+- [`browser-extension/`](browser-extension/README.md) - Chrome and Edge video capture, player audio, and troubleshooting popup
 - `server/go_realtime_streaming/` — host CLI, GUI, weave path, and discovery
 - `go/` — listener files that run on a standard Go
 - `upload_go_server.*`, `start_go_server.*`, `stop_go_server.*` — copy, start, and stop helpers for POSIX shells, PowerShell, and `cmd`
@@ -72,7 +75,7 @@ python -m pip install -e .
 
 The parent package supplies `godepthv2`. `..[weave]` installs Cython and Numba. Cython compiles `godepthv2.cy_views` from `../src/godepthv2/cy_views.pyx` at that install. Without Cython the parent package still installs, and the crop and flip path stays in Python. The default checkpoint is `../weights/godepth-v2.pt`. Keep `.venv/` local; Git already ignores it.
 
-If PowerShell blocks `Activate.ps1`, run the same commands with `.venv\Scripts\python.exe`. After activation, `go-realtime-streaming`, `go-realtime-streaming-gui`, and `godepth-export` are on `PATH`. `godepth-export photo.jpg --output quilt.png` writes one quilt. `godepth-export clip.mp4 --output quilt.mp4` writes a quilt video and copies the source audio when the file has a track.
+If PowerShell blocks `Activate.ps1`, run the same commands with `.venv\Scripts\python.exe`. After activation, `go-realtime-streaming`, `go-realtime-streaming-gui`, and `godepth-export` are on `PATH`. `godepth-export photo.jpg --output quilt.png` writes one quilt. `godepth-export clip.mp4 --output quilt.mp4` writes a 1440×2304 quilt video at H.264 CRF 23 and copies the source audio when the file has a track. `--crf` changes that quality. Lower is sharper. A still stays at 1440×2560, the same size as the live JPEG stream.
 
 The host also needs `ffmpeg` and `ffprobe` on `PATH`. The window checks for them at startup and stops with a message if either one is missing. A plain `pip install torch` on Windows installs the CPU build.
 
@@ -184,7 +187,7 @@ If `--host` is omitted, the CLI broadcasts UDP `DISC` on port 8059 and uses the 
 
 - `--calibration` optional `visual.json`
 - `--offset-x` portrait-window origin in source pixels. Omit it to center the window.
-- `--zoom` crop scale. `1.0` fits the video width to the frame, so the left and right edges meet. Omit it to fit the video height, so the top and bottom edges meet.
+- `--zoom` crop scale. `1.00` fits the entire video. The default is `1.00`.
 - `--focus` 0–1 plane. Omit it to use the upper-middle median.
 - `--depth` 0–200, default 150. Gain is `depth / 200`. Depth 200 is the full Go shift.
 - `--depth-ease` 0–100, default 80. Zero keeps a straight line. Higher values keep the shift at the focus and reduce it in front of and behind the focus.
@@ -193,7 +196,7 @@ If `--host` is omitted, the CLI broadcasts UDP `DISC` on port 8059 and uses the 
 - `--source-percent` view resolution from 50 to 100 (default 100).
 - `--transmission-percent` JPEG resolution preset of 50, 53, 62, 80, 89 or 100 (default 100).
 - `--max-video-mbps` adaptive video target from 1 to 120 Mbps (default 38.4).
-- `--max-jpeg-quality` highest JPEG quality from 1 to 100 (default 40).
+- `--max-jpeg-quality` highest JPEG quality from 1 to 100 (default 80).
 - `--checkpoint` default `../weights/godepth-v2.pt`
 
 The CLI connects to the already-running listener and streams until the clip ends or Ctrl+C. If the listener is not running, the connection is refused, or discovery finds no Go, the CLI prints the error and exits.
@@ -232,13 +235,32 @@ or:
 go-realtime-streaming-gui
 ```
 
-The window uses a dark theme. The left side accepts a dropped or selected video and shows the portrait crop of the first frame. That canvas fills the left panel and grows when the window grows. Zoom and X Position update that preview as the sliders move. Dropping a video while a clip is already sending stops that clip and starts the new one after the Go has finished the previous stream. The window title is Go Realtime Streamer. The preview does not play the live weave. The top of the right side lists discovered Go addresses and the send button. The button says **Waiting...** while discovery is running or the previous stream is still shutting down. Discovery returns as soon as the Go answers. Stopping a stream closes the decoders immediately, so the button returns to **Send to Go** when those processes exit. When the window is ready, the button says **Send to Go**. **Send to Go** starts the stream and becomes **Stop**. Stop is available at any time. Stop changes the button to **Waiting...** immediately. **Send to Go** returns when that shutdown finishes.
+### Browser Cast
 
-The host does not need to keep sending frames between clips. When a stream ends, the Go keeps the last frame and leaves the stock player stopped for 30 seconds. The status bar counts that hold down. During the hold, **Send to Go** can start the same clip or a different clip. If no new stream arrives, the listener restores the stock player.
+1. [Install the streamer](#install), [upload the Go listener](#upload-the-go-listener), and [start it](#start-and-stop-the-listener). Load the [unpacked extension](browser-extension/README.md) in Chrome or Edge on the same computer as the GUI.
+2. Select the Go and its [calibration file](#calibration). Check **Browser Cast**. The **Cast ready** button is a status indicator. The app listens locally and connects to the Go when it receives the first video frame.
+3. Play a video in the foreground tab. Click the extension's cube icon or right-click the page and select **Cast to Looking Glass Go**. On YouTube, right-click outside the player to see the browser menu.
+4. Click the icon again or press **Stop** in the GUI. The app returns to **Cast ready** automatically. Leave **Browser Cast** checked to accept another cast at any time. Uncheck it to stop listening and return to local files.
+
+The Go's 30-second last-frame hold is independent of browser readiness. After the hold, the stock player resumes and you can still start another cast. No local video file is required. The preview shows the last local file, if any. Browser video starts centered. Use **X Position** to pan once zooming crops the sides. The default zoom of **1.00** shows the whole video.
+
+If the icon shows **!**, click it for troubleshooting steps and **Retry on this tab**. See the [extension guide](browser-extension/README.md#troubleshooting) for capture limits and diagnostics.
+
+### Go side buttons
+
+During a stream, press **Play/Pause** to pause or resume. **Next** and **Back** change videos without seeking. In the desktop GUI, local files follow filename order in the same folder and stop at either end. The single-file CLI supports pause and resume only.
+
+For browser controls, reload the [extension](browser-extension/README.md) and restart the GUI after updating both. YouTube and TikTok navigation depends on the page offering a matching control or adjacent feed item. A full page reload ends the cast. The Go also needs the updated listener. See [listener setup](go/README.md#side-buttons).
+
+### Local files
+
+With **Browser Cast** unchecked, select or drop a video. The preview shows the first frame with the current **Zoom** and **X Position**. Choose **Send to Go** to start or **Stop** to finish. Dropping another video during playback switches clips after shutdown. The button shows **Waiting...** during discovery and shutdown.
+
+The host does not need to keep sending frames between clips. When a stream ends, the Go keeps the last frame and leaves the stock player stopped for 30 seconds. In local file mode the status bar counts that hold down. During the hold, **Send to Go** can start the same clip or a different clip. If no new stream arrives, the listener restores the stock player.
 
 The calibration row shows the selected file, a file button, and **Clear**. Clear returns to the built-in placeholder. A calibration change is used the next time a clip is sent. The window remembers the last video and the last calibration file, including a file that was dropped in. Clear forgets the calibration file. A remembered file is loaded again the next time the window opens, if that file is still there.
 
-Zoom and X Position are under **Live**. `1.0` fits the video width to the frame. A new video starts at the zoom where the top and bottom of the video meet the top and bottom of the frame. Zoom and X Position apply on the next frame. Zoom keeps the current X center. Auto Focus, Depth, Depth Ease, and Volume are also under **Live**. Those apply on the next frame or audio packet. **Min JPEG Quality** is under Volume and starts on Auto. Auto uses 15 for Standard JPEG and 1 for custom profiles. A set value is the lowest quality the encoder may use, and it applies on the next frame. **Max JPEG Quality** starts at 40 and can be raised to 100 during playback. The controller only raises quality when bandwidth permits. Lowering the maximum also caps the minimum, including Auto. Set both sliders to the same value to test fixed quality. High fixed values can cause dropped frames. **Max Video Bandwidth** sets the live video target in 0.1 Mbps increments. The encoder adjusts JPEG quality to approach the target. Individual frames and a high JPEG minimum can exceed it. Allow extra bandwidth for audio and network overhead. **Loop** is below the resolution sliders and starts enabled. When the clip finishes, it starts again from the beginning. Stop still ends the stream.
+Zoom and X Position are under **Live**. At `1.00`, the entire source fits the 9:16 panel. Wider videos have bars above and below, and narrower videos have bars at the sides. New files default to `1.00`. Click **Fit to height** beside **Zoom** to fill the panel vertically with the current video. This crops the sides of wide videos. For browser casts, the button becomes available after the first frame arrives. Zoom and X Position apply on the next frame. Zoom keeps the current X center. Click **Center** beside **X Position** to recenter the video without changing zoom. Auto Focus, Depth, Depth Ease, and Volume are also under **Live**. Those apply on the next frame or audio packet. **Min JPEG Quality** is under Volume and starts on Auto. Auto uses 15 for Standard JPEG and 1 for custom profiles. A set value is the lowest quality the encoder may use, and it applies on the next frame. **Max JPEG Quality** starts at 80 and can be raised to 100 during playback. The controller only raises quality when bandwidth permits. Lowering the maximum also caps the minimum, including Auto. Set both sliders to the same value to test fixed quality. High fixed values can cause dropped frames. **Max Video Bandwidth** sets the live video target in 0.1 Mbps increments. The encoder adjusts JPEG quality to approach the target. Individual frames and a high JPEG minimum can exceed it. Allow extra bandwidth for audio and network overhead. **Loop** is below the resolution sliders and starts enabled. When the clip finishes, it starts again from the beginning. Stop still ends the stream.
 
 A table under the live controls shows the stream statistics and keeps the last values after the clip stops:
 
@@ -255,7 +277,7 @@ Connection and discovery errors appear in the status bar. The window stays open.
 
 The default model is GoDepthV2. Each kept frame follows this path:
 
-1. Crop a 176×256 window, with an X offset and a zoom. Zoom 1.0 fits the video width. The default zoom fits the video height.
+1. Frame the visible 140×256 tile for the 9:16 display, then add 18 pixels of parallax context on each side for the 176×256 depth input.
 2. Run GoDepthV2 depth.
 3. Splat the 66 views on the CPU.
 4. Flip the original 140×256 views and upload them as a texture array.
@@ -270,15 +292,15 @@ Both resolution sliders start at 100% and apply during playback. **Source Resolu
 
 **Transmission Resolution** downsamples the finished weave before JPEG compression. The slider shows the rounded percentage and exact JPEG dimensions. Its six presets correspond to TurboJPEG scaling factors that fill the existing 1440 x 2560 framebuffer during decode. Start at 89% or 80% with source at 100%. Reduced transmission can cause ghosting or weaken depth. Restore 100% if that happens or if the decoder on your Go does not scale correctly. Check Painted FPS as scaled decode can cost more CPU.
 
-Playback stays at 24 FPS. The default OpenGL path reuses a CPU readback buffer. To try overlapping readback with rendering, select **Async GPU readback** before starting a stream or pass `--async-readback` on the command line. This adds one frame of video delay (about 42 ms) and uses two extra GPU buffers (about 21 MiB total at 1440 x 2560). Leave it off if memory is tight or audio sync suffers.
+Realtime streaming targets 24 FPS. **Async GPU readback** defaults to on for CUDA and Apple MPS and off for CPU. The streamer tests buffered OpenGL transfers at startup and falls back to direct readback if the test fails. Override the checkbox before streaming or pass `--async-readback` or `--no-async-readback` on the command line. Async readback adds one frame of video delay (about 42 ms) and uses two extra GPU buffers (about 21 MiB total at 1440 x 2560). Leave it off if memory is tight or audio sync suffers.
 
 The live timings average up to 120 recent samples per stage. Read wait measures time waiting for prefetched video. Depth includes disparity shaping, Views includes packing, and Weave includes upload, drawing, readback and flipping. In async mode the weave time includes collecting the previous frame. JPEG and network sends run on separate threads, so their times overlap rendering. Queue counts show current occupancy out of two slots each. Compare skipped and dropped frames and Painted FPS on the Go when testing both modes.
 
 The encoder optimizes JPEG Huffman tables per frame. Those tables are about a fifth smaller than the JPEG standard tables at the same pixels, and building them costs a few milliseconds. A frame already waiting does not turn that off. The encoder uses the standard tables for one second only after a single encode takes longer than a whole frame. Higher depth can still lower the adaptive quality because adjacent woven pixels sample more widely displaced views, even where the splat has no holes.
 
-The adaptive controller uses a default video target of 38.4 Mbps (200,000 bytes per frame at 24 FPS), default quality 15–40, a standard start quality of 35, and a three-frame JPEG size average. **Sent** measures JPEG payloads accepted by the host TCP socket over the same five-second window as Sender FPS. Socket buffering can temporarily make this differ from the rate received on the Go. **Need at 24 FPS** projects the current JPEG sizes to full speed. **Budget** shows the lower of the slider target and the temporary limit learned during sustained slow sends. The controller gradually probes for more capacity after congestion. All three values exclude audio and protocol overhead. A forced JPEG minimum can exceed the budget and reduce FPS. The controller allows a 2% tolerance around the target and samples queue occupancy before enqueueing the current JPEG. Slow sends can still force immediate reductions.
+The adaptive controller uses a default video target of 38.4 Mbps (200,000 bytes per frame at 24 FPS), default quality 15–80, a standard start quality of 35, and a three-frame JPEG size average. **Sent** measures JPEG payloads accepted by the host TCP socket over the same five-second window as Sender FPS. Socket buffering can temporarily make this differ from the rate received on the Go. **Need at 24 FPS** projects the current JPEG sizes to full speed. **Budget** shows the lower of the slider target and the temporary limit learned during sustained slow sends. The controller gradually probes for more capacity after congestion. All three values exclude audio and protocol overhead. A forced JPEG minimum can exceed the budget and reduce FPS. The controller allows a 2% tolerance around the target and samples queue occupancy before enqueueing the current JPEG. Slow sends can still force immediate reductions.
 
-Video uses TCP port 8766. Audio uses TCP port 8767. The listener status port is 8768.
+Video uses TCP port 8766. Audio uses TCP port 8767. The listener status port is 8768. During playback the Go tolerates brief timing jitter. Moderate drift must persist for three consecutive 40 ms chunks before correction. The listener only skips a moderately late chunk when another is queued. Clock errors of 240 ms or more trigger immediate correction. The status field `audio_dropped` counts skipped chunks for the session.
 
 ## Go listener
 
@@ -296,6 +318,17 @@ From this folder:
 
 ```bash
 python -m unittest discover -s tests -v
+```
+
+For browser capture, audio sync, and receiver tests, install the development dependencies in the streamer environment. Run these commands from this folder with Node.js available for the JavaScript tests.
+
+```bash
+python -m pip install -e ".[dev]"
+python -m pytest tests/test_cast.py tests/test_audio_sync.py tests/test_receiver.py
+node tests/cast_buttons.test.js
+node tests/cast_audio.test.js
+node tests/cast_help.test.js
+node tests/cast_pacing.test.js
 ```
 
 The checks cover packet framing, DISC reply parsing, default calibration, depth/ease math, and `.env` loading. Repository hygiene still rejects private addresses, local user paths, camera clip names, and sample videos. A local gitignored `.env` stays out of that scan.

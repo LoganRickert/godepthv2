@@ -23,6 +23,12 @@ from go_realtime_streaming.paths import DEFAULT_CHECKPOINT
 from go_realtime_streaming.pipeline import StreamPipeline
 from go_realtime_streaming.video import FPS, PacedStream, PrefetchStream, probe_video
 
+# libx264 quality for an offline video. Lower is sharper. Pass --crf to change it.
+DEFAULT_CRF = 23
+# The Go's video player scales this frame onto the 1440×2560 panel.
+# Stills and the live JPEG stream stay at the panel size.
+PLAYER_SIZE = (1440, 2304)
+
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
 
@@ -91,15 +97,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--env", type=Path, help="Env file. The default is go-realtime-streaming/.env.")
     parser.add_argument("--calibration", type=Path, help="visual.json from the Go.")
     parser.add_argument("--offset-x", type=int, default=None, help="Portrait-window origin in source pixels.")
-    parser.add_argument("--zoom", type=float, default=None, help="1.0 fits the width. Omit to fit the height.")
+    parser.add_argument("--zoom", type=float, default=None, help="Default 1.00 fits the entire video. Increase to crop.")
     parser.add_argument("--focus", type=float, default=None, help="Focus plane from 0 to 1.")
     parser.add_argument("--depth", type=float, default=None, help="Depth from 0 to 200.")
     parser.add_argument("--depth-ease", type=float, default=None, help="Depth ease from 0 to 100.")
     parser.add_argument("--checkpoint", type=Path, help="GoDepthV2 checkpoint. The default is weights/godepth-v2.pt.")
+    parser.add_argument("--crf", type=int, default=DEFAULT_CRF, help="H.264 CRF for a video. The default is 23. Lower is sharper.")
     return parser
 
 
-def open_pipeline(settings: ExportSettings) -> StreamPipeline:
+def open_pipeline(settings: ExportSettings, output_size: tuple[int, int] | None = None) -> StreamPipeline:
     """Open the shared streamer pipeline for one export."""
 
     uniforms = weave_uniforms(load_calibration(settings.calibration))
@@ -111,6 +118,7 @@ def open_pipeline(settings: ExportSettings) -> StreamPipeline:
         depth=settings.depth,
         ease=settings.ease,
         zoom=settings.zoom,
+        output_size=output_size,
     )
 
 
@@ -138,13 +146,11 @@ def source_has_audio(path: Path) -> bool:
     return bool(probe_audio_streams(path))
 
 
-def export_video(source: Path, output: Path, pipeline: StreamPipeline) -> None:
-    """Weave each decoded frame and mux the source audio when it exists."""
+def export_video_command(
+    source: Path, output: Path, width: int, height: int, fps: float, audio: bool, crf: int = DEFAULT_CRF
+) -> list[str]:
+    """H.264 command for one offline weave. The rate is the source rate, not the live 24 fps."""
 
-    info = probe_video(source)
-    width = pipeline.weaver.screen_w
-    height = pipeline.weaver.screen_h
-    output.parent.mkdir(parents=True, exist_ok=True)
     command = [
         "ffmpeg",
         "-y",
@@ -159,15 +165,29 @@ def export_video(source: Path, output: Path, pipeline: StreamPipeline) -> None:
         "-s",
         f"{width}x{height}",
         "-r",
-        f"{FPS:g}",
+        f"{fps:.6f}",
         "-i",
         "pipe:0",
     ]
-    if source_has_audio(source):
+    if audio:
         command.extend(["-i", str(source), "-map", "0:v:0", "-map", "1:a:0", "-c:a", "copy", "-shortest"])
-    command.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", str(output)])
+    command.extend(
+        ["-c:v", "libx264", "-preset", "medium", "-crf", str(crf), "-pix_fmt", "yuv420p", str(output)]
+    )
+    return command
+
+
+def export_video(source: Path, output: Path, pipeline: StreamPipeline, crf: int = DEFAULT_CRF) -> None:
+    """Weave each source frame and mux the source audio when it exists."""
+
+    info = probe_video(source)
+    width = pipeline.weaver.screen_w
+    height = pipeline.weaver.screen_h
+    fps = float(info.get("fps") or FPS)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    command = export_video_command(source, output, width, height, fps, source_has_audio(source), crf)
     encoder = subprocess.Popen(command, stdin=subprocess.PIPE)
-    stream = PrefetchStream(PacedStream(source, int(info["width"]), int(info["height"]), FPS))
+    stream = PrefetchStream(PacedStream(source, int(info["width"]), int(info["height"]), None))
     try:
         if encoder.stdin is None:
             raise RuntimeError("ffmpeg stdin missing")
@@ -203,15 +223,22 @@ def main(argv: list[str] | None = None) -> int:
         print(f"input file not found: {args.source}", file=sys.stderr)
         return 1
     settings = resolve_export_settings(args, merged_export_env(args.env))
+    pitch = float(weave_uniforms(load_calibration(settings.calibration))["pitch"])
+    if abs(pitch) < 1.0:
+        print(
+            "calibration pitch is zero, so the picture is one view. Pass --calibration with the Go visual.json.",
+            file=sys.stderr,
+        )
     if not settings.checkpoint.is_file():
         print(f"checkpoint not found: {settings.checkpoint}", file=sys.stderr)
         return 1
-    pipeline = open_pipeline(settings)
+    video = args.source.suffix.lower() not in IMAGE_EXTS
+    pipeline = open_pipeline(settings, PLAYER_SIZE if video else None)
     try:
-        if args.source.suffix.lower() in IMAGE_EXTS:
+        if not video:
             export_still(args.source, args.output, pipeline)
         else:
-            export_video(args.source, args.output, pipeline)
+            export_video(args.source, args.output, pipeline, args.crf)
     finally:
         pipeline.close()
     print(args.output)

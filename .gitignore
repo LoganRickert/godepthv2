@@ -13,6 +13,7 @@ src/godepthv2/cy_views.c
 # Local secrets and device config
 .env
 camera/main/wifi_config.h
+go-realtime-streaming/display.json
 
 # Local datasets, caches, and run outputs
 data/

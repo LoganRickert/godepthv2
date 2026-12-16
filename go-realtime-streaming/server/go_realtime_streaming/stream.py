@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import queue
+import select
 import socket
 import threading
 import time
@@ -11,6 +12,10 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .cast import CastSession
 
 from go_realtime_streaming import lenticular
 from go_realtime_streaming.audio import (
@@ -24,7 +29,7 @@ from go_realtime_streaming.calibration import load_calibration, weave_uniforms
 from go_realtime_streaming.depth import DEFAULT_DEPTH, DEFAULT_EASE
 from go_realtime_streaming.hybrid import MODE_SKIP, HybridState
 from go_realtime_streaming.paths import DEFAULT_CHECKPOINT
-from go_realtime_streaming.pipeline import StreamPipeline
+from go_realtime_streaming.pipeline import StreamPipeline, default_async_readback
 from go_realtime_streaming.protocol import (
     AUDIO_CHUNK_MS,
     AUDIO_PORT,
@@ -83,7 +88,7 @@ class StreamError(RuntimeError):
 class StreamOptions:
     """One clip and the controls that shape the live stream."""
 
-    video: Path
+    video: Path | None  # None selects live browser capture
     host: str
     calibration: Path | None = None
     offset_x: int | None = None
@@ -98,12 +103,14 @@ class StreamOptions:
     video_port: int = VIDEO_PORT
     audio_port: int = AUDIO_PORT
     status_port: int = STATUS_PORT
-    async_readback: bool = False
+    async_readback: bool = field(default_factory=default_async_readback)
     jpeg_mode: str = "standard"
     max_jpeg_quality: int = QUALITY_MAX
     video_mbps: float = TARGET_VIDEO_MBPS
     source_percent: int = 100
     transmission_percent: int = 100
+    cast_session: CastSession | None = None
+    on_navigation: Callable[[str], None] | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def set_live(
@@ -210,6 +217,39 @@ def empty_stats() -> dict:
     }
 
 
+BUTTON_COMMANDS = dict(zip(b"TPSNB", ("toggle", "play", "pause", "next", "previous")))
+
+
+class PlaybackClock:
+    """Freeze the shared local audio and video timeline during a pause."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.paused_at = None
+        self.origin = time.perf_counter()
+
+    def reset(self):
+        with self.lock:
+            self.origin = self.paused_at if self.paused_at is not None else time.perf_counter()
+
+    def control(self, command):
+        with self.lock:
+            now = time.perf_counter()
+            if self.paused_at is None and command in ("toggle", "pause"):
+                self.paused_at = now
+            elif self.paused_at is not None and command in ("toggle", "play"):
+                self.origin += now - self.paused_at
+                self.paused_at = None
+
+    def elapsed(self, stop, cancel=None):
+        while not stop.is_set() and not (cancel and cancel.is_set()):
+            with self.lock:
+                if self.paused_at is None:
+                    return time.perf_counter() - self.origin
+            stop.wait(0.02)
+        return None
+
+
 class Sender:
     """Send framed packets on one TCP connection."""
 
@@ -222,6 +262,27 @@ class Sender:
             ) from exc
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.lock = threading.Lock()
+        self._end_controls = threading.Event()
+        self._controls = None
+
+    def listen_controls(self, callback):
+        """Receive button presses even when the browser has paused frame delivery."""
+        def listen():
+            try:
+                while not self._end_controls.is_set():
+                    if not select.select([self.sock], [], [], 0.1)[0]:
+                        continue
+                    data = self.sock.recv(64)
+                    if not data:
+                        return
+                    for code in data:
+                        if code in BUTTON_COMMANDS:
+                            callback(BUTTON_COMMANDS[code])
+            except OSError:
+                return
+
+        self._controls = threading.Thread(target=listen, name="go-buttons", daemon=True)
+        self._controls.start()
 
     def send(self, kind: int, index: int, media_ms: int, payload: bytes, flags: int = 0) -> float:
         """Send one packet and return the send latency in milliseconds."""
@@ -236,6 +297,9 @@ class Sender:
     def close(self) -> None:
         """Send an end packet when possible and close the socket."""
 
+        self._end_controls.set()
+        if self._controls:
+            self._controls.join(timeout=0.5)
         try:
             self.send(3, 0, 0, b"")
             self.sock.shutdown(socket.SHUT_WR)
@@ -351,20 +415,20 @@ def stream_clip(
     stop: threading.Event | None = None,
     on_stats: StatsCallback | None = None,
 ) -> dict:
-    """Stream one clip to a waiting Go listener.
-
-    The streamer opens the video and audio TCP ports only. It does not use SSH.
-    """
+    """Stream a file or a local browser tab to a waiting Go listener."""
 
     stop = stop or threading.Event()
-    video_path = Path(options.video)
-    if not video_path.is_file():
+    live = options.video is None
+    if live and options.cast_session is None:
+        raise StreamError("No browser session connected.")
+    video_path = None if live else Path(options.video)
+    if not live and not video_path.is_file():
         raise StreamError(f"video file not found: {video_path}")
     checkpoint = Path(options.checkpoint)
     if not checkpoint.is_file():
         raise StreamError(f"checkpoint not found: {checkpoint}")
 
-    info = probe_video(video_path)
+    info = {} if live else probe_video(video_path)
     uniforms = weave_uniforms(load_calibration(options.calibration))
     if options.jpeg_mode not in lenticular.MODES:
         raise StreamError("Unknown JPEG mode")
@@ -444,7 +508,18 @@ def stream_clip(
     stop_audio = threading.Event()
     audio_error = {"text": ""}
 
-    clock = [time.perf_counter()]
+    clock = PlaybackClock()
+
+    def handle_button(command):
+        if stop.is_set():
+            return
+        if live:
+            options.cast_session.control(command)
+        elif command in ("next", "previous"):
+            if options.on_navigation:
+                options.on_navigation(command)
+        else:
+            clock.control(command)
 
     def enqueue(woven) -> None:
         if woven is None:
@@ -458,19 +533,21 @@ def stream_clip(
 
     def audio_loop() -> None:
         index = 0
-        origin = clock[0]
         offset_ms = audio_media_offset_ms(float(info.get("start_s") or 0.0), float(getattr(audio, "start_s", 0.0) or 0.0))
         try:
             while not stop_audio.is_set() and not stop.is_set():
-                blob = audio.read()
+                blob = options.cast_session.take(options.cast_session.audio) if live else audio.read()
                 if blob is None:
                     break
-                media_ms = int(index * AUDIO_CHUNK_MS) + offset_ms
+                now = clock.elapsed(stop, stop_audio)
+                if now is None:
+                    break
+                media_ms = (int(now * 1000) if live
+                            else int(index * AUDIO_CHUNK_MS) + offset_ms)
                 if media_ms < 0:
                     index += 1
                     continue
                 due = media_ms / 1000.0
-                now = time.perf_counter() - origin
                 if audio_chunk_late(media_ms, now * 1000.0):
                     index += 1
                     continue
@@ -588,6 +665,7 @@ def stream_clip(
             on_stats(dict(stats))
 
     try:
+        sender.listen_controls(handle_button)
         encoder = threading.Thread(target=encode_worker, name="jpeg-encode", daemon=True)
         sender_thread = threading.Thread(target=send_worker, name="jpeg-send", daemon=True)
         encoder.start()
@@ -596,12 +674,15 @@ def stream_clip(
         last_stats = 0.0
         publish("streaming")
         while not stop.is_set():
-            stream = PrefetchStream(PacedStream(video_path, int(info["width"]), int(info["height"]), FPS))
-            audio = AudioPipe(video_path)
-            if audio.error:
-                audio_error["text"] = audio.error
+            if live:
+                stream = options.cast_session
+            else:
+                stream = PrefetchStream(PacedStream(video_path, int(info["width"]), int(info["height"]), FPS))
+                audio = AudioPipe(video_path)
+                if audio.error:
+                    audio_error["text"] = audio.error
             stop_audio.clear()
-            clock[0] = time.perf_counter()
+            clock.reset()
             audio_thread = threading.Thread(target=audio_loop, name="audio-send", daemon=True)
             audio_thread.start()
             loop_index = 0
@@ -612,11 +693,22 @@ def stream_clip(
                 if frame is None:
                     break
                 try:
-                    media_s = loop_index / FPS
-                    now = time.perf_counter() - clock[0]
+                    now = clock.elapsed(stop)
+                    if now is None:
+                        break
+                    if live:
+                        size = (frame.shape[1], frame.shape[0])
+                        if stats.get("cast_size") != size:
+                            # Never apply pixel offsets from a previous resolution.
+                            options.set_live(offset_x=None, offset_set=True)
+                            stats["cast_size"] = size
+                            publish("streaming")
+                    media_s = now if live else loop_index / FPS
                     if now < media_s:
                         time.sleep(media_s - now)
-                        now = time.perf_counter() - clock[0]
+                        now = clock.elapsed(stop)
+                        if now is None:
+                            break
                     if now > media_s + (1.0 / FPS):
                         stats["frames_skipped"] += 1
                         if hybrid_state is not None:
@@ -655,7 +747,7 @@ def stream_clip(
             if audio_thread is not None:
                 audio_thread.join(timeout=2)
                 audio_thread = None
-            if stop.is_set() or not options.looping():
+            if live or stop.is_set() or not options.looping():
                 break
         try:
             encode_q.put(halt, timeout=2)

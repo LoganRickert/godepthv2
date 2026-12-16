@@ -12,7 +12,7 @@ sys.modules.setdefault("fcntl", types.ModuleType("fcntl"))
 sys.path.insert(0, str(ROOT / "go"))
 sys.path.insert(0, str(ROOT / "server"))
 
-from listener import audio_action, audio_looped, note_painted, playback_ms, reset_playback
+from listener import AudioSync, audio_action, audio_looped, note_painted, playback_ms, reset_playback
 from go_realtime_streaming.audio import audio_chunk_late, audio_media_offset_ms
 
 
@@ -37,6 +37,32 @@ class TestAudioSync(unittest.TestCase):
     def test_drops_audio_that_falls_behind_after_start(self) -> None:
         self.assertEqual(audio_action(500, 1000, True), "drop")
         self.assertEqual(audio_action(2000, 1000, True), "wait")
+
+    def test_transient_jitter_keeps_pcm_continuous(self):
+        sync = AudioSync()
+        for drift in (-150, -140, 0, 100, 110, -140, 0):
+            self.assertEqual(sync.decide(1200 + drift, 1000, True, True), "play")
+
+    def test_only_drop_sustained_late_audio_with_a_replacement(self):
+        sync = AudioSync()
+        for i in range(6):
+            self.assertEqual(sync.decide(1050 + i * 40, 1000 + i * 40, True, False), "play")
+        self.assertEqual(sync.decide(1290, 1240, True, True), "drop")
+        self.assertEqual(sync.decide(1330, 1280, True, True), "play")
+
+    def test_sustained_lead_holds_until_picture_catches_up(self):
+        sync = AudioSync()
+        actions = [sync.decide(1320 + i * 40, 1000 + i * 40, True, False) for i in range(3)]
+        self.assertEqual(actions, ["play", "play", "wait"])
+        self.assertEqual(sync.decide(1400, 1080, True, False), "wait")
+        self.assertEqual(sync.decide(1400, 1120, True, False), "play")
+
+    def test_large_jumps_and_startup_still_sync_immediately(self):
+        sync = AudioSync()
+        self.assertEqual(sync.decide(500, 1000, True, False), "drop")
+        self.assertEqual(sync.decide(1800, 1000, True, True), "wait")
+        self.assertEqual(sync.decide(0, -1, False, False), "wait")
+        self.assertEqual(sync.decide(1050, 1000, False, True), "drop")
 
     def test_loop_reset_is_a_backward_paint_jump(self) -> None:
         self.assertTrue(audio_looped(0, 2400))

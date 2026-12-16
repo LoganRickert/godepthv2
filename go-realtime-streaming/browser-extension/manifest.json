@@ -1,0 +1,44 @@
+{
+  "manifest_version": 3,
+  "name": "Cast to Looking Glass Go",
+  "description": "Cast browser videos to your Looking Glass Go with real-time AI-powered 3D conversion and synchronized stereo audio.",
+  "version": "0.4.0",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4jGlCBQs9n9YZYgMStp5Lfhw9tGD0k+fZ9xm5YHB8kcHQx9mcU7BMiRSX5rfxiLq+oa+ZgQz2UnJh0z8LYUIZ73XTRWwCFRwrMV33Nm/gNTf05nnbzqi6t6aeDrzN3t4IhoEjousDQ+NUKwv9QnZC7gdA5cjxQKFn59PCqwORf0DsAJPAFw88H8CVw1cC+BvtOVu3PPSr6UYWm3++NKKj3Wj5Rz4w4qPwH3n6t6N5N8ojQIgafMp7I2Lxlqk6wu5lmLLbQlUnpt0f9CULmBRf7LDbsirSdFJCVbGl2xqx7sh+FO2+lLXxSwRqq/WiYt4swPLiKSnPYdLiQTFDgkECQIDAQAB",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "contextMenus"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "action": {
+    "default_title": "Start or stop casting to Looking Glass Go",
+    "default_icon": {
+      "16": "icons/go-16.png",
+      "24": "icons/go-24.png",
+      "32": "icons/go-32.png",
+      "48": "icons/go-48.png"
+    }
+  },
+  "icons": {
+    "16": "icons/go-16.png",
+    "24": "icons/go-24.png",
+    "32": "icons/go-32.png",
+    "48": "icons/go-48.png",
+    "64": "icons/go-64.png",
+    "128": "icons/go-128.png"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "pcm.js"
+      ],
+      "matches": [
+        "https://*/*",
+        "http://*/*"
+      ]
+    }
+  ]
+}

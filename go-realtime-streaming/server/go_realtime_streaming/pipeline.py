@@ -1,4 +1,4 @@
-"""GoDepthV2 F path: crop, depth, CPU splat, texture-array weave."""
+"""GoDepthV2 F path: crop, depth, unsorted CPU splat, texture-array weave."""
 
 from __future__ import annotations
 
@@ -20,7 +20,75 @@ from go_realtime_streaming.video import extract_window
 from go_realtime_streaming.weave import ArrayWeaver, small_layers
 
 if HAS_NUMBA:
+    from numba import njit, prange
+
     from godepthv2.fast_views import _render_wide
+
+    @njit(parallel=True, cache=True)
+    def _fused_unsorted(color, disparity, betas, out):
+        """Project each row left to right and write the unflipped 140-wide tiles.
+
+        A destination keeps the new source when it is empty or the new disparity
+        is greater or equal, so the greater source index wins a tie. Hole pixels
+        use the integer (1, 4, 6, 4, 1) / 16 blend.
+        """
+
+        height = disparity.shape[0]
+        width = disparity.shape[1]
+        views = betas.shape[0]
+        tile_w = out.shape[2]
+        margin = (width - tile_w) // 2
+        for y in prange(height):
+            src = np.empty(width, np.int32)
+            hole = np.empty(width, np.uint8)
+            for view in range(views):
+                beta = betas[view]
+                for x in range(width):
+                    src[x] = -1
+                    hole[x] = 0
+                for j in range(width):
+                    dest = int(np.rint(np.float32(j) - disparity[y, j] * beta))
+                    if dest < 0 or dest >= width:
+                        continue
+                    if src[dest] < 0 or disparity[y, j] >= disparity[y, src[dest]]:
+                        src[dest] = j
+                x = 0
+                while x < width:
+                    if src[x] >= 0:
+                        x += 1
+                        continue
+                    left = x - 1
+                    while x < width and src[x] < 0:
+                        x += 1
+                    if left < 0:
+                        fill = src[x] if x < width else -1
+                    elif x == width or disparity[y, src[left]] <= disparity[y, src[x]]:
+                        fill = src[left]
+                    else:
+                        fill = src[x]
+                    for j in range(left + 1, x):
+                        src[j] = fill
+                        hole[j] = 1
+                for j in range(tile_w):
+                    column = j + margin
+                    base0 = src[column - 2]
+                    base1 = src[column - 1]
+                    base2 = src[column]
+                    base3 = src[column + 1]
+                    base4 = src[column + 2]
+                    for channel in range(3):
+                        if base2 < 0:
+                            value = 0
+                        elif hole[column] != 0:
+                            sample0 = np.int32(0) if base0 < 0 else np.int32(color[y, base0, channel])
+                            sample1 = np.int32(0) if base1 < 0 else np.int32(color[y, base1, channel])
+                            sample2 = np.int32(color[y, base2, channel])
+                            sample3 = np.int32(0) if base3 < 0 else np.int32(color[y, base3, channel])
+                            sample4 = np.int32(0) if base4 < 0 else np.int32(color[y, base4, channel])
+                            value = (8 + sample0 + 4 * sample1 + 6 * sample2 + 4 * sample3 + sample4) // 16
+                        else:
+                            value = color[y, base2, channel]
+                        out[view, y, j, channel] = value
 
 _TILES = None
 _BLEND = None
@@ -36,6 +104,11 @@ def inference_device() -> torch.device:
     if mps is not None and mps.is_available():
         return torch.device("mps")
     return torch.device("cpu")
+
+
+def default_async_readback() -> bool:
+    """Use buffered OpenGL transfers for GPU-backed realtime streams."""
+    return inference_device().type in {"cuda", "mps"}
 
 
 def _tiles(height: int) -> np.ndarray:
@@ -56,8 +129,8 @@ def _blend(height: int, width: int) -> np.ndarray:
     return _BLEND
 
 
-def render_views_from_disparity(color: np.ndarray, disparity: np.ndarray) -> np.ndarray:
-    """Splat 66 views from an already shaped disparity map."""
+def _render_views_sorted(color: np.ndarray, disparity: np.ndarray) -> np.ndarray:
+    """Far-to-near splat. This is the picture the unsorted kernel has to match."""
 
     height, width = disparity.shape
     tiles = _tiles(height)
@@ -86,6 +159,25 @@ def render_views_from_disparity(color: np.ndarray, disparity: np.ndarray) -> np.
     return tiles
 
 
+def render_views_from_disparity(color: np.ndarray, disparity: np.ndarray) -> np.ndarray:
+    """Splat 66 views from an already shaped disparity map.
+
+    The Numba path scans each source row left to right and skips the row sort.
+    The tiles stay unflipped; ``small_layers`` still flips them for the weave.
+    """
+
+    if not HAS_NUMBA:
+        return _render_views_sorted(color, disparity)
+    tiles = _tiles(disparity.shape[0])
+    _fused_unsorted(
+        np.ascontiguousarray(color),
+        np.ascontiguousarray(disparity, dtype=np.float32),
+        BETAS,
+        tiles,
+    )
+    return tiles
+
+
 def resize_views(views: np.ndarray, percent: int) -> np.ndarray:
     """Keep layers separate so area filtering cannot bleed between views."""
     if percent == 100:
@@ -102,7 +194,12 @@ def resize_views(views: np.ndarray, percent: int) -> np.ndarray:
 
 
 class StreamPipeline:
-    """Render one display-oriented frame into a 1440×2560 weave."""
+    """Render one display-oriented frame into a woven panel image.
+
+    ``output_size`` changes the weave framebuffer. The calibration uniforms
+    stay in the panel's UV space, so a 1440×2304 video still lines up when
+    the Go player scales it onto the 1440×2560 panel.
+    """
 
     def __init__(
         self,
@@ -114,6 +211,7 @@ class StreamPipeline:
         ease: float = DEFAULT_EASE,
         zoom: float | None = None,
         async_readback: bool = False,
+        output_size: tuple[int, int] | None = None,
     ) -> None:
         self.offset_x = offset_x
         self.focus = focus
@@ -127,7 +225,7 @@ class StreamPipeline:
         model, _kind, _meta = load_checkpoint(checkpoint, arch="v2", map_location="cpu")
         model.to(self.device)
         self.depth_fn = FastDepth(model, self.device)
-        self.weaver = ArrayWeaver(uniforms, async_readback)
+        self.weaver = ArrayWeaver(uniforms, async_readback, output_size)
         self.timings = {}
         self.source_percent = 100
         blank = np.zeros((INPUT_H, INPUT_W, 3), np.uint8)

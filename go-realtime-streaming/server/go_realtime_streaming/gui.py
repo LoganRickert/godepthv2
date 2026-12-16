@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 from PySide6.QtCore import QSettings, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QDragEnterEvent, QDropEvent, QImage, QPalette, QPixmap
+from PySide6.QtGui import QBrush, QColor, QDragEnterEvent, QDropEvent, QIcon, QImage, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from go_realtime_streaming.audio import DEFAULT_VOLUME_DB
-from go_realtime_streaming.pipeline import inference_device
+from go_realtime_streaming.pipeline import default_async_readback, inference_device
 from go_realtime_streaming.depth import DEFAULT_DEPTH, DEFAULT_EASE
 from go_realtime_streaming.discovery import discover
 from go_realtime_streaming.hybrid import MODE_NAMES
@@ -44,7 +44,7 @@ from go_realtime_streaming.paths import DEFAULT_CHECKPOINT, MODEL_CHECKPOINTS, M
 from go_realtime_streaming.protocol import TRANSMISSION_SIZES
 from go_realtime_streaming.quality import JPEG_LIMIT, MAX_VIDEO_MBPS, MIN_VIDEO_MBPS, QUALITY_MAX, TARGET_VIDEO_MBPS
 from go_realtime_streaming.stream import StreamError, StreamOptions, empty_stats, read_receiver_status, stream_clip
-from go_realtime_streaming.video import MAX_ZOOM, MIN_ZOOM, first_frame, frame_zoom, preview_frame, probe_video, window_travel
+from go_realtime_streaming.video import DEFAULT_ZOOM, MAX_ZOOM, MIN_ZOOM, first_frame, fit_height_zoom, preview_frame, probe_video, window_travel
 
 VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".avi", ".m4v"}
 SEND_LABEL = "Send to Go"
@@ -240,10 +240,12 @@ class StreamWorker(QThread):
     stats = Signal(dict)
     failed = Signal(str)
     finished_ok = Signal(dict)
+    navigate = Signal(str)
 
     def __init__(self, options: StreamOptions, stop: threading.Event) -> None:
         super().__init__()
         self.options = options
+        self.options.on_navigation = self.navigate.emit
         self.stop = stop
 
     def run(self) -> None:
@@ -330,6 +332,8 @@ class StreamWindow(QMainWindow):
         self.video_path: Path | None = None
         self.calibration_path: Path | None = None
         self.source_size = (0, 0)
+        self.cast_size = (0, 0)
+        self.zoom = DEFAULT_ZOOM
         self.preview_source: np.ndarray | None = None
         self.travel = 0
         self.worker: StreamWorker | None = None
@@ -370,14 +374,16 @@ class StreamWindow(QMainWindow):
 
         self.offset_slider = QSlider(Qt.Orientation.Horizontal)
         self.offset_slider.setRange(0, 0)
-        self.offset_value = QLabel("center")
+        self.offset_slider.setEnabled(False)
+        self.offset_slider.setToolTip("Zoom in or fit a wide video to height to pan horizontally.")
+        self.offset_value = QLabel("Center")
         self.offset_value.setMinimumWidth(72)
         self.offset_slider.valueChanged.connect(self._offset_changed)
 
         self.zoom_slider = QSlider(Qt.Orientation.Horizontal)
         self.zoom_slider.setRange(int(MIN_ZOOM * 100), int(MAX_ZOOM * 100))
-        self.zoom_slider.setValue(int(MIN_ZOOM * 100))
-        self.zoom_value = QLabel(f"{MIN_ZOOM:.2f}")
+        self.zoom_slider.setValue(round(DEFAULT_ZOOM * 100))
+        self.zoom_value = QLabel(f"{DEFAULT_ZOOM:.2f}")
         self.zoom_value.setMinimumWidth(72)
         self.zoom_slider.valueChanged.connect(self._zoom_changed)
 
@@ -471,7 +477,14 @@ class StreamWindow(QMainWindow):
             "Hybrid needs the rebuilt painter and sends full frames to an older listener."
         )
         self.async_box = QCheckBox("Async GPU readback")
+        self.async_box.setChecked(default_async_readback())
         self.async_box.setToolTip("Overlap transfers using two GPU buffers. Adds one frame of video delay.")
+        self.cast_server = None
+        self.cast_timer = QTimer(self)
+        self.cast_timer.setInterval(75)
+        self.cast_timer.timeout.connect(self._accept_cast)
+        self.cast_box = QCheckBox("Browser Cast")
+        self.cast_box.toggled.connect(self._cast_mode_changed)
         self.loop_box = QCheckBox("Loop")
         self.loop_box.setChecked(True)
         self.loop_box.toggled.connect(self._loop_changed)
@@ -519,8 +532,21 @@ class StreamWindow(QMainWindow):
         calibration_layout.addLayout(model_row)
 
         live = QFormLayout()
-        live.addRow("Zoom", self._row(self.zoom_slider, self.zoom_value))
-        live.addRow("X Position", self._row(self.offset_slider, self.offset_value))
+        zoom_row = self._row(self.zoom_slider, self.zoom_value)
+        self.fit_height_button = QPushButton("Fit to height")
+        self.fit_height_button.setToolTip("Fit the full video height. Wide videos will be cropped at the sides.")
+        self.fit_height_button.setEnabled(False)
+        self.fit_height_button.clicked.connect(self._fit_height)
+        zoom_row.layout().addWidget(self.fit_height_button)
+        live.addRow("Zoom", zoom_row)
+        offset_row = self._row(self.offset_slider, self.offset_value)
+        self.center_button = QPushButton("Center")
+        self.center_button.setMinimumWidth(self.fit_height_button.sizeHint().width())
+        self.center_button.setToolTip("Center the video horizontally without changing zoom.")
+        self.center_button.setEnabled(False)
+        self.center_button.clicked.connect(lambda: self.offset_slider.setValue(self.travel // 2))
+        offset_row.layout().addWidget(self.center_button)
+        live.addRow("X Position", offset_row)
         live.addRow(self.auto_focus, self._row(self.focus_slider, self.focus_value))
         live.addRow("Depth", self._row(self.depth_slider, self.depth_value))
         live.addRow("Depth Ease", self._row(self.ease_slider, self.ease_value))
@@ -536,6 +562,7 @@ class StreamWindow(QMainWindow):
         right = QVBoxLayout()
         right.addLayout(top)
         right.addWidget(calibration)
+        right.addWidget(self.cast_box)
         right.addWidget(self._section("Live"))
         right.addLayout(live)
         right.addWidget(self._section("Stream"))
@@ -638,6 +665,7 @@ class StreamWindow(QMainWindow):
 
     def _offset_changed(self, value: int) -> None:
         centered = self.travel == 0 or value == self.travel // 2
+        self.center_button.setEnabled(not centered)
         self.offset_value.setText("Center" if centered else str(value))
         self._refresh_preview()
         self._push_live()
@@ -645,37 +673,38 @@ class StreamWindow(QMainWindow):
     def _refresh_preview(self) -> None:
         """Show the cropped portrait region for the current zoom and X position."""
 
-        if self.preview_source is None:
+        if self.cast_server or self.preview_source is None:
             return
         framed = preview_frame(
             self.preview_source,
             self.offset_slider.value(),
-            self.zoom_slider.value() / 100.0,
+            self.zoom,
         )
         self.preview.set_frame(framed)
 
     def _zoom_changed(self, value: int) -> None:
-        zoom = value / 100.0
-        self.zoom_value.setText(f"{zoom:.2f}")
-        self._place_offset(zoom)
-        self._push_zoom()
+        self.zoom = value / 100.0
+        self.zoom_value.setText(f"{self.zoom:.2f}")
+        self._place_offset(self.zoom)
+
+    def _active_size(self) -> tuple[int, int]:
+        return self.cast_size if self.cast_server else self.source_size
 
     def _center_fraction(self) -> float:
-        width, _height = self.source_size
+        width, _height = self._active_size()
         if width <= 0 or self.travel <= 0:
             return 0.5
         crop_w = max(1, width - self.travel)
         return (self.offset_slider.value() + crop_w / 2.0) / width
 
     def _place_offset(self, zoom: float, center_frac: float | None = None) -> None:
-        width, height = self.source_size
-        if width <= 0 or height <= 0:
-            return
+        width, height = self._active_size()
         if center_frac is None:
             center_frac = self._center_fraction()
-        self.travel = window_travel(width, height, zoom)
+        self.travel = window_travel(width, height, zoom) if width and height else 0
+        self.offset_slider.setEnabled(self.travel > 0)
         crop_w = max(1, width - self.travel)
-        left = int(round(center_frac * width - crop_w / 2.0))
+        left = self.travel // 2 if center_frac == 0.5 else round(center_frac * width - crop_w / 2.0)
         left = max(0, min(self.travel, left))
         self.offset_slider.blockSignals(True)
         self.offset_slider.setRange(0, self.travel)
@@ -683,14 +712,20 @@ class StreamWindow(QMainWindow):
         self.offset_slider.blockSignals(False)
         self._offset_changed(left)
 
+    def _fit_height(self) -> None:
+        self._set_zoom(fit_height_zoom(*self._active_size()))
+        self._place_offset(self.zoom)
+
     def _set_zoom(self, zoom: float) -> None:
+        # Keep the exact ratio for rendering, even though the slider shows hundredths.
+        self.zoom = max(MIN_ZOOM, zoom)
         value = int(round(max(MIN_ZOOM, zoom) * 100))
         self.zoom_slider.blockSignals(True)
         if value > self.zoom_slider.maximum():
             self.zoom_slider.setMaximum(value)
         self.zoom_slider.setValue(value)
         self.zoom_slider.blockSignals(False)
-        self.zoom_value.setText(f"{self.zoom_slider.value() / 100.0:.2f}")
+        self.zoom_value.setText(f"{self.zoom:.2f}")
 
     def _focus_mode(self, checked: bool) -> None:
         self.focus_slider.setEnabled(not checked)
@@ -758,6 +793,7 @@ class StreamWindow(QMainWindow):
         focus = None if self.auto_focus.isChecked() else self.focus_slider.value() / 100.0
         self.worker.options.set_live(
             focus=focus,
+            zoom=self.zoom,
             depth=float(self.depth_slider.value()),
             ease=float(self.ease_slider.value()),
             volume_db=float(self.volume_slider.value()),
@@ -773,17 +809,6 @@ class StreamWindow(QMainWindow):
             offset_set=True,
         )
 
-    def _push_zoom(self) -> None:
-        """Apply zoom on the next frame, and keep the current X center with it."""
-
-        if self.worker is None or not self.worker.isRunning():
-            return
-        self.worker.options.set_live(
-            zoom=self.zoom_slider.value() / 100.0,
-            offset_x=self.offset_slider.value(),
-            offset_set=True,
-        )
-
     def show_error(self, message: str) -> None:
         """Show an error in the status bar and keep the last statistics."""
 
@@ -791,6 +816,36 @@ class StreamWindow(QMainWindow):
 
     def _stream_running(self) -> bool:
         return self.worker is not None and self.worker.isRunning()
+
+    def _cast_mode_changed(self, enabled):
+        if enabled:
+            try:
+                from .cast import BrowserCast
+                self.cast_server = BrowserCast()
+            except (ImportError, OSError) as exc:
+                self.cast_box.setChecked(False)
+                self.show_error(f"Cannot start Browser Cast: {exc}")
+                return
+            self.cast_timer.start()
+            self.status.showMessage("Ready to cast from Chrome or Edge")
+        else:
+            self.cast_timer.stop()
+            if self.cast_server:
+                self.cast_server.close()
+                self.cast_server = None
+            self.status.showMessage("Ready")
+        self.cast_size = (0, 0)
+        self.fit_height_button.setEnabled(not enabled and self.video_path is not None)
+        self.loop_box.setEnabled(not enabled)
+        self._place_offset(self.zoom, center_frac=0.5)
+        self._sync_send_button()
+
+    def _accept_cast(self):
+        if self.busy or self.worker is not None or not self.cast_server:
+            return
+        session = self.cast_server.claim()
+        if session:
+            self.toggle_send(session=session)
 
     def _sync_send_button(self) -> None:
         """Show Waiting while the window cannot start a send."""
@@ -803,13 +858,13 @@ class StreamWindow(QMainWindow):
             self.send_button.setText(STOP_LABEL)
             self.send_button.setEnabled(True)
             return
-        self.send_button.setText(SEND_LABEL)
-        self.send_button.setEnabled(True)
+        self.send_button.setText("Cast ready" if self.cast_server else SEND_LABEL)
+        self.send_button.setEnabled(self.cast_server is None)
 
     def _poll_hold(self) -> None:
         """Show the Go hold countdown while the panel is still reserved."""
 
-        if self.busy or self._stream_running():
+        if self.cast_server or self.busy or self._stream_running():
             return
         host = self.selected_host()
         if not host:
@@ -908,12 +963,15 @@ class StreamWindow(QMainWindow):
         width = int(info["width"])
         height = int(info["height"])
         self.source_size = (width, height)
-        self._set_zoom(frame_zoom(width, height))
+        self.fit_height_button.setEnabled(self.cast_server is None)
+        self._set_zoom(DEFAULT_ZOOM)
         self.preview_source = frame
-        self._place_offset(self.zoom_slider.value() / 100.0, center_frac=0.5)
+        self._place_offset(self.zoom, center_frac=0.5)
         self._refresh_preview()
         self.settings.setValue("video", str(video))
         self.status.showMessage(video.name)
+        if self.cast_server:
+            return
         if streaming or self.switch_after_stop:
             self.switch_after_stop = True
             if streaming and not self.stop_event.is_set():
@@ -999,7 +1057,7 @@ class StreamWindow(QMainWindow):
             return text[text.rfind("(") + 1 : -1].strip()
         return text
 
-    def toggle_send(self) -> None:
+    def toggle_send(self, *, session=None) -> None:
         """Start a stream, or stop the stream that is already running."""
 
         if self._stream_running():
@@ -1008,20 +1066,25 @@ class StreamWindow(QMainWindow):
             self._sync_send_button()
             self.status.showMessage("Stopping")
             return
-        if self.video_path is None:
+        if self.cast_server and session is None:
+            return
+        if self.video_path is None and session is None:
             self.show_error("Select a video before sending.")
             return
         host = self.selected_host()
         if not host:
+            if session:
+                session.close()
             self.show_error("Select a discovered Go or type its address.")
             return
         focus = None if self.auto_focus.isChecked() else self.focus_slider.value() / 100.0
         options = StreamOptions(
-            video=self.video_path,
+            video=None if session else self.video_path,
+            cast_session=session,
             host=host,
             calibration=self.calibration_path,
-            offset_x=self.offset_slider.value(),
-            zoom=self.zoom_slider.value() / 100.0,
+            offset_x=None if session else self.offset_slider.value(),
+            zoom=self.zoom,
             focus=focus,
             depth=float(self.depth_slider.value()),
             ease=float(self.ease_slider.value()),
@@ -1036,11 +1099,13 @@ class StreamWindow(QMainWindow):
             async_readback=self.async_box.isChecked(),
             jpeg_mode=self.jpeg_mode.currentData(),
         )
-        self.stop_event = threading.Event()
+        self.stop_event = session.done if session else threading.Event()
+        self.cast_box.setEnabled(session is not None)
         self.jpeg_mode.setEnabled(False)
         self.async_box.setEnabled(False)
         self.worker = StreamWorker(options, self.stop_event)
         self.worker.stats.connect(self.on_stats)
+        self.worker.navigate.connect(self._navigate_video)
         self.worker.failed.connect(self.on_failed)
         self.worker.finished_ok.connect(self.on_finished)
         self.busy = False
@@ -1049,11 +1114,31 @@ class StreamWindow(QMainWindow):
         self.send_button.setEnabled(True)
         self.worker.start()
 
+    def _navigate_video(self, command):
+        """Use the same file-switch path as dropping a new clip."""
+        if self.sender() != self.worker or self.stop_event.is_set() or not self.video_path:
+            return
+        try:
+            clips = sorted((p for p in self.video_path.parent.iterdir()
+                            if p.suffix.lower() in VIDEO_SUFFIXES and p.is_file()),
+                           key=lambda p: p.name.casefold())
+            index = clips.index(self.video_path) + (1 if command == "next" else -1)
+        except (OSError, ValueError) as exc:
+            self.show_error(str(exc))
+            return
+        if 0 <= index < len(clips):
+            self.load_video(str(clips[index]))
+
     def on_stats(self, stats: dict) -> None:
         """Update the statistics table from the sender."""
 
         self.last_stats = dict(stats)
         self._fill_stats(stats)
+        if self.cast_server and "cast_size" in stats and stats["cast_size"] != self.cast_size:
+            center = self._center_fraction()
+            self.cast_size = stats["cast_size"]
+            self._place_offset(self.zoom, center_frac=center)
+            self.fit_height_button.setEnabled(True)
         message = str(stats.get("message") or "").strip()
         if message in {"finished", "stopped"} and self._stream_running():
             self.busy = True
@@ -1069,10 +1154,17 @@ class StreamWindow(QMainWindow):
     def _retire_worker(self) -> None:
         """Drop the worker only after its thread has stopped, then start a switched clip."""
 
+        self.cast_size = (0, 0)
+        self.fit_height_button.setEnabled(self.cast_server is None and self.video_path is not None)
+        self.cast_box.setEnabled(True)
         self.jpeg_mode.setEnabled(True)
         self.async_box.setEnabled(True)
         worker = self.worker
         self.worker = None
+        if self.cast_server:
+            self._place_offset(self.zoom, center_frac=0.5)
+        if worker and worker.options.cast_session:
+            worker.options.cast_session.close()
         if worker is None:
             self.busy = False
             self._sync_send_button()
@@ -1121,12 +1213,17 @@ class StreamWindow(QMainWindow):
         self._fill_stats(stats)
         switching = self.switch_after_stop
         self._retire_worker()
-        if not switching:
+        if self.cast_server:
+            self.status.showMessage("Ready to cast from Chrome or Edge")
+        elif not switching:
             self.status.showMessage(str(stats.get("message") or "Ready"))
             self._poll_hold()
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt override
         self.hold_timer.stop()
+        self.cast_timer.stop()
+        if self.cast_server:
+            self.cast_server.close()
         self.switch_after_stop = False
         if self.worker is not None and self.worker.isRunning():
             self.stop_event.set()
@@ -1166,7 +1263,13 @@ def main(argv: list[str] | None = None) -> int:
     """Open the streaming window."""
 
     args, unknown = parse_gui_args(argv)
+    if sys.platform == "win32" and QApplication.instance() is None:
+        # Give the streamer its own taskbar identity instead of grouping it with Python.
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("GoDepthV2.RealtimeStreamer")
     app = QApplication.instance() or QApplication([sys.argv[0], *unknown])
+    app.setWindowIcon(QIcon(str(Path(__file__).with_name("go.svg"))))
     apply_dark_theme(app)
     missing = missing_media_tools()
     if missing:

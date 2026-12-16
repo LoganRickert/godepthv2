@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Cast to Looking Glass Go</title>
+  <defs>
+    <linearGradient id="night" x2="0.8" y2="1">
+      <stop stop-color="#202354"/>
+      <stop offset="1" stop-color="#070b22"/>
+    </linearGradient>
+    <linearGradient id="crown" x2="1" y2="0.2">
+      <stop stop-color="#65fff6"/>
+      <stop offset=".5" stop-color="#e5faff"/>
+      <stop offset="1" stop-color="#ff9df9"/>
+    </linearGradient>
+    <linearGradient id="ice" x2=".8" y2="1">
+      <stop stop-color="#22ffee"/>
+      <stop offset="1" stop-color="#3270ff"/>
+    </linearGradient>
+    <linearGradient id="violet" x2=".3" y2="1">
+      <stop stop-color="#ff70ec"/>
+      <stop offset="1" stop-color="#723fff"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="124" height="124" rx="29" fill="url(#night)" stroke="#6165a6" stroke-width="2"/>
+  <path fill="url(#crown)" d="M34 36 74 14 114 36 74 58Z"/>
+  <path fill="url(#ice)" d="M34 36 74 58V104A70 70 0 0 0 34 51Z"/>
+  <path fill="url(#violet)" d="M74 58 114 36V82L74 104Z"/>
+  <path fill="#fff" opacity=".35" d="M74 58 114 36 74 95Z"/>
+  <path fill="#fff" opacity=".65" d="M34 36 74 58 114 36 74 61Z"/>
+  <g fill="none" stroke="#59fff1" stroke-width="10" stroke-linecap="round">
+    <path d="M21 62A45 45 0 0 1 66 107"/>
+    <path d="M21 84A23 23 0 0 1 44 107"/>
+  </g>
+  <circle cx="22" cy="106" r="7" fill="#bffffa"/>
+</svg>

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import warnings
 
 import numpy as np
 
@@ -70,11 +71,13 @@ def small_layers(views: list[np.ndarray] | np.ndarray) -> np.ndarray:
 class ArrayWeaver:
     """Keep one context, one program, and one texture array across frames."""
 
-    def __init__(self, uniforms: dict, async_readback: bool = False) -> None:
+    def __init__(self, uniforms: dict, async_readback: bool = False, output_size: tuple[int, int] | None = None) -> None:
         self.uniforms = uniforms
         self.context = make_context()
         self.moderngl = __import__("moderngl")
         screen_w, screen_h = (int(value) for value in uniforms["screenSize"])
+        if output_size is not None:
+            screen_w, screen_h = (int(output_size[0]), int(output_size[1]))
         self.screen_w = screen_w
         self.screen_h = screen_h
         target = self.context.texture((screen_w, screen_h), 4)
@@ -90,11 +93,26 @@ class ArrayWeaver:
         self._pending = None
         self._buffers = []
         if async_readback:
-            for _ in range(2):
-                self._buffers.append(self.context.buffer(reserve=self._readback.nbytes))
+            self._prepare_readback()
         # One encoder, two queued frames and one being produced.
         self._pool = [np.empty_like(self._readback) for _ in range(4)]
         self._free = list(self._pool)
+
+    def _prepare_readback(self) -> None:
+        """Check the actual GL transfer path independently of the Torch device."""
+        try:
+            for _ in range(2):
+                self._buffers.append(self.context.buffer(reserve=self._readback.nbytes))
+            self.framebuffer.clear(1.0, 0.0, 0.0, 1.0)
+            self.framebuffer.read_into(self._buffers[0], components=3, alignment=1)
+            self._buffers[0].read_into(self._readback)
+            if not np.all(self._readback[::64, ::64] == (255, 0, 0)):
+                raise RuntimeError("incorrect pixels in buffered transfer")
+        except (self.moderngl.Error, RuntimeError, MemoryError) as exc:
+            for buffer in self._buffers:
+                buffer.release()
+            self._buffers.clear()
+            warnings.warn(f"Async GPU readback unavailable, using direct readback: {exc}", RuntimeWarning)
 
     def _ensure(self, width: int, height: int, depth: int) -> None:
         if self.texture is None or self.texture.size != (width, height, depth) or self.texture.components != 3:

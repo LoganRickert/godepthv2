@@ -7,6 +7,7 @@ license = "Apache-2.0"
 requires-python = ">=3.11"
 authors = [{ name = "Logan Rickert" }]
 dependencies = [
+    "websockets>=14,<17",
     "Pillow>=10",
     "numpy>=1.24",
     "opencv-python>=4.8",
@@ -34,6 +35,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["server"]
+
+[tool.setuptools.package-data]
+go_realtime_streaming = ["go.svg"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

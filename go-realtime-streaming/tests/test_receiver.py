@@ -3,6 +3,7 @@
 import queue
 import socket
 import sys
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -14,6 +15,35 @@ import listener
 
 
 class TestReceiver(unittest.TestCase):
+    def test_audio_releases_speaker_when_video_clock_stops(self):
+        done = threading.Event()
+        packets = queue.Queue()
+        packets.put((listener.AUDIO_PREROLL_MS, b"pcm"))
+        packets.put((60000, b"future"))
+        player = Mock(returncode=0)
+        player.poll.side_effect = lambda: 0 if player.wait.called else None
+        waiting = threading.Event()
+
+        def clock():
+            if packets.empty():
+                waiting.set()
+            return 0
+
+        with patch.object(listener, "playback_ms", clock), patch.object(
+            listener.subprocess, "Popen", return_value=player
+        ):
+            worker = threading.Thread(target=listener.play_audio, args=(packets, "test", {}, done), daemon=True)
+            worker.start()
+            try:
+                self.assertTrue(waiting.wait(1))
+            finally:
+                done.set()
+                worker.join(1)
+            self.assertFalse(worker.is_alive())
+            player.stdin.write.assert_called_once_with(b"pcm")
+            player.stdin.close.assert_called_once()
+            player.wait.assert_called()
+
     def test_rates_use_frame_timestamps(self):
         metrics = listener.ReceiverMetrics()
         for index in range(150):

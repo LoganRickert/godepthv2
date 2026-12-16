@@ -35,7 +35,7 @@ Write one 1440×2560 quilt for the Go. Calibration, zoom, and the other weave co
 python -m go_realtime_streaming.export photo.jpg --output quilt.png
 ```
 
-Write a quilt video the same way. The picture is woven one frame at a time, and the source audio is copied onto the output when the file has an audio track. `ffmpeg` must be on `PATH`.
+Write a quilt video the same way. Every source frame is woven at 1440×2304, the size the Go's video player scales onto the panel, at the source frame rate. The source audio is copied onto the output when the file has an audio track. The video is H.264 at CRF 23. Pass `--crf` to change it. Lower is sharper. A still, and the live JPEG stream, stay at 1440×2560. `ffmpeg` must be on `PATH`.
 
 ```bash
 python -m go_realtime_streaming.export clip.mp4 --output quilt.mp4
@@ -48,6 +48,12 @@ python -m unittest discover -s tests -v
 ```
 
 All released weights in `weights/` were trained from random initialization using pseudo-labels and intermediate feature targets from Depth Anything V2 Small (Apache-2.0). No released checkpoint loads or fine-tunes ImageNet-pretrained weights or any non-commercial checkpoint. See `NOTICE.md` for attribution and licensing details.
+
+## Stream to a Looking Glass Go
+
+The [realtime streamer](go-realtime-streaming/README.md) converts local videos or live browser video into holographic frames on your computer. It sends the frames and stereo audio to a [listener on the Go](go-realtime-streaming/go/README.md).
+
+For YouTube and other compatible sites, install the [Chrome or Edge extension](go-realtime-streaming/browser-extension/README.md). Select your Go in the desktop app and check **Browser Cast**. Once the app shows **Cast ready**, click the extension icon to start or stop playback on the Go. Leave the box checked to cast again at any time. The extension has its own controls, separate from the browser's Google Cast device list.
 
 ## Figures
 

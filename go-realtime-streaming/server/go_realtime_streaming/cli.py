@@ -13,6 +13,7 @@ from go_realtime_streaming.depth import DEFAULT_DEPTH, DEFAULT_EASE
 from go_realtime_streaming.discovery import discover
 from go_realtime_streaming.lenticular import MODES
 from go_realtime_streaming.paths import DEFAULT_CHECKPOINT
+from go_realtime_streaming.pipeline import default_async_readback
 from go_realtime_streaming.protocol import TRANSMISSION_SIZES
 from go_realtime_streaming.quality import MAX_VIDEO_MBPS, MIN_VIDEO_MBPS, QUALITY_MAX, TARGET_VIDEO_MBPS
 from go_realtime_streaming.stream import RECEIVER_KEYS, STAGE_KEYS, StreamError, StreamOptions, stream_clip
@@ -30,7 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--zoom",
         type=float,
         default=None,
-        help="1.0 fits the video width to the frame. Omit to fit the video height.",
+        help="Default 1.00 fits the entire video. Increase to crop.",
     )
     parser.add_argument("--focus", type=float, default=None, help="Focus plane from 0 to 1")
     parser.add_argument("--depth", type=float, default=DEFAULT_DEPTH, help="Depth from 0 to 200")
@@ -50,9 +51,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-video-mbps", type=float, default=TARGET_VIDEO_MBPS,
                         help="Adaptive video target in Mbps (1 to 120, default 38.4)")
     parser.add_argument("--max-jpeg-quality", type=int, default=QUALITY_MAX,
-                        help="Highest adaptive JPEG quality from 1 to 100 (default 40)")
-    parser.add_argument("--async-readback", action="store_true",
-                        help="Overlap GPU readback with rendering (adds one frame of latency)")
+                        help="Highest adaptive JPEG quality from 1 to 100 (default %(default)s)")
+    parser.add_argument("--async-readback", action=argparse.BooleanOptionalAction,
+                        default=default_async_readback(),
+                        help="Overlap OpenGL readback with rendering (default on for CUDA and MPS, off for CPU)")
     parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT, help="GoDepthV2 checkpoint")
     return parser
 
